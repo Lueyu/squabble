@@ -46,3 +46,22 @@ test('HTTP legacy 4xx status, message and standard Nest details stay readable wi
   assert.equal(result.status,409);assert.equal(result.body.error.code,'CONFLICT');assert.equal(result.body.error.message,'LEGACY_REVISION_CHANGED');
   assert.deepEqual(JSON.parse(String(result.body.error.details)),{statusCode:409,error:'Conflict',message:'LEGACY_REVISION_CHANGED'});
 });
+test('HTTP error bodies repeat the request trace id that the server logs under',async()=>{
+  // `pino-http` writes the id onto the response header before the filter runs;
+  // the body copies it so a user can quote one value when reporting a failure.
+  const app=express(),filter=new GlobalExceptionFilter();
+  app.get('/',(_request,response)=>{
+    response.setHeader('x-request-id','trace-body-4242');
+    filter.catch(new ConflictException('TEAM_REVISION_CONFLICT'),{switchToHttp:()=>({getResponse:()=>response})} as ArgumentsHost);
+  });
+  const server=app.listen(0,'127.0.0.1');
+  try{
+    await once(server,'listening');
+    const response=await fetch('http://127.0.0.1:'+(server.address() as AddressInfo).port+'/');
+    const body=await response.json() as {error:Record<string,unknown>};
+    assert.equal(body.error.traceId,'trace-body-4242');
+    // A request without a stamped id keeps the field absent rather than null.
+    const plain=await filteredHttp(new ConflictException('LEGACY_REVISION_CHANGED'));
+    assert.equal(plain.body.error.traceId,undefined);
+  }finally{await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
+});
