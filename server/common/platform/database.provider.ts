@@ -8,13 +8,16 @@
  *
  * `DATABASE_URL` accepts both plain connection strings and legacy strings
  * carrying a `?schema=...` parameter (the parameter is ignored).
+ *
+ * Schema changes are applied by the ledger-backed runner in
+ * `migration-runner.ts`: each file executes at most once, under an advisory
+ * lock, and the ledger records a checksum so later edits are rejected.
  */
-import { Global, Module } from '@nestjs/common';
+import { Global, Logger, Module } from '@nestjs/common';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import * as schema from '../../database/schema';
+import { runStartupMigrations } from './migration-runner';
 
 /** DI token used by every business service to receive the Drizzle handle. */
 export const DRIZZLE_DATABASE = Symbol('DRIZZLE_DATABASE');
@@ -37,8 +40,16 @@ function normalizeConnectionString(raw: string): string {
   }
 }
 
-/** Open the postgres.js pool, apply additive DDL, and wrap it in Drizzle. */
-export async function createDatabase(connectionString?: string): Promise<SquabbleDatabase> {
+/**
+ * Open the postgres.js pool, apply pending migrations, and wrap it in Drizzle.
+ *
+ * Startup is not a read-only probe: it applies every migration the ledger does
+ * not record yet, which is why an existing instance must be upgraded through
+ * the deployment runbook rather than a throwaway checkout.
+ */
+export async function createDatabase(
+  connectionString?: string,
+): Promise<SquabbleDatabase> {
   const raw = connectionString ?? process.env.DATABASE_URL;
   if (!raw) {
     throw new Error(
@@ -49,11 +60,19 @@ export async function createDatabase(connectionString?: string): Promise<Squabbl
     max: Number(process.env.DB_POOL_MAX ?? 10),
   });
   try {
-    for (const name of ['03_agent_builder.sql', '04_user_api_settings.sql', '05_analysis_language.sql', '06_account_recovery.sql', '07_llm_budget.sql', '08_investment_council.sql', '09_builder_cadence.sql', '10_model_connections.sql', '11_research_tools.sql', '12_council_dialogue.sql', '13_budget_toggle.sql', '14_a2a_agents.sql', '15_native_agents.sql', '16_daily_strategy.sql', '17_research_memory.sql', '18_research_workflow.sql', '19_atomic_research_theses.sql', '20_research_memory_temporal.sql', '21_research_archive_jobs.sql', '22_research_monitors.sql', '23_monitor_observation_order.sql', '24_local_model_route.sql', '25_portfolio_report.sql', '26_research_documents.sql', '27_research_threads.sql', '28_simulation_experiments.sql', '29_strategy_mandates.sql', '30_strategy_daily_adjustments.sql', '31_simple_experience.sql', '32_autonomous_investment.sql', '33_simple_council.sql', '34_research_execution_recovery.sql', '35_import_batches.sql', '36_import_analysis_handoff.sql', '37_asset_ledger_integrity.sql', '39_user_investment_strategies.sql', '40_transaction_imports.sql', '41_portfolio_value_points.sql', '42_user_strategy_runtime.sql', '43_channel_workbench.sql', '44_strategy_draft_deletion.sql', '45_portfolio_workspace.sql', '46_strategy_interviews.sql', '47_portfolio_companions.sql', '48_portfolio_history.sql', '49_research_deletions.sql', '50_data_library.sql', '51_browser_sources.sql', '52_agent_telemetry.sql', '53_agent_tool_runtime.sql', '54_research_artifacts.sql', '55_tool_actions.sql', '56_tool_connections.sql', '57_research_compute.sql', '58_deep_agent_driver.sql', '59_capability_activation.sql', '60_local_compute.sql', '61_teams.sql', '62_agent_roster.sql', '63_team_runs.sql', '64_a2a_agents_runtime.sql', '65_agent_telemetry_identity.sql', '66_agent_animal_identity.sql', '67_portfolio_observations.sql', '68_team_run_unbounded_budget.sql', '70_model_connection_tests.sql', '71_team_active_names.sql']) {
-      const migrationPath = resolve(process.cwd(), 'scripts/db', name);
-      const migration = readFileSync(migrationPath, 'utf8');
-      await client.unsafe(migration);
+    const result = await runStartupMigrations(client);
+    const logger = new Logger('Migrations');
+    if (result.applied.length) {
+      logger.log(`Applied ${result.applied.length} migration(s)`);
     }
+    if (result.adopted.length) {
+      logger.warn(
+        `Adopted ${result.adopted.length} existing migration(s) into the ledger without re-running them`,
+      );
+    }
+    logger.log(
+      `${result.skipped.length} migration(s) already recorded; ${result.applied.length} applied`,
+    );
   } catch (error) {
     await client.end();
     throw error;

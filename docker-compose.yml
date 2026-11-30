@@ -15,6 +15,9 @@ services:
       - ./scripts/db/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - ./scripts/db/03_agent_builder.sql:/docker-entrypoint-initdb.d/03_agent_builder.sql:ro
       - ./scripts/db/04_user_api_settings.sql:/docker-entrypoint-initdb.d/04_user_api_settings.sql:ro
+      # The startup ledger must exist before the entrypoint seeds it, so these
+      # two files run first on a brand-new volume.
+      - ./scripts/db/02_migration_ledger.sql:/docker-entrypoint-initdb.d/02_migration_ledger.sql:ro
       - dpa-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d portfolio"]
