@@ -578,6 +578,10 @@ CREATE INDEX "idx_agent_sessions_owner" ON "agent_sessions" USING btree ("owner"
 -- Extend paper_orders with agent attribution and approval flow.
 ALTER TABLE "paper_orders" ADD COLUMN IF NOT EXISTS "session_id" uuid;
 ALTER TABLE "paper_orders" ADD COLUMN IF NOT EXISTS "agent_name" varchar(64);
+-- Extend paper_orders with a client retry key so a lost response cannot double-fill.
+ALTER TABLE "paper_orders" ADD COLUMN IF NOT EXISTS "idempotency_key" varchar(128);
+CREATE UNIQUE INDEX IF NOT EXISTS "paper_orders_owner_idempotency_idx"
+  ON "paper_orders" ("owner", "idempotency_key") WHERE "idempotency_key" IS NOT NULL;
 
 -- Persisted owner-scoped portfolio analysis runs.
 CREATE TABLE "portfolio_analysis_runs" (

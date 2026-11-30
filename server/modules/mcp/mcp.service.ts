@@ -43,6 +43,13 @@ import type {
   AgentPermission,
   AgentApprovalMode,
 } from '@shared/api.interface';
+import {
+  WRITE_TOOLS,
+  isMcpToolName,
+  toolArgumentSchemas,
+  type McpToolName,
+} from './mcp.requests';
+import { z } from 'zod';
 
 /** A validated agent session context attached to an MCP request. */
 export interface McpSessionContext {
@@ -64,6 +71,33 @@ interface ToolDescriptor {
 /** Generate a random session token. */
 function generateToken(): string {
   return `sq-${randomBytes(24).toString('hex')}`;
+}
+
+/**
+ * Tool descriptions shown to the MCP client. Kept bilingual because the agent
+ * prompts in this project are Chinese while the protocol surface is English.
+ */
+const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
+  get_portfolio:
+    '获取模拟盘账户概览：现金、净值、持仓（含现价和浮盈亏）、今日盈亏、AI 盯盘状态。Get the paper trading account overview: cash, equity, positions with live prices and unrealized P&L, today\'s P&L, and bot status.',
+  get_quotes:
+    '获取股票实时行情。支持美股（如 AAPL）、港股（如 0700）、A股（如 600519）。Get live stock quotes. Supports US (AAPL), HK (0700), and CN (600519) markets.',
+  get_research_report:
+    '获取指定股票的最新 AI 深度研究报告（多空辩论、批评者审视、风控检查、评级）。Get the latest AI deep research report for a stock (bull/bear debate, critic review, risk gates, rating).',
+  place_paper_order:
+    '在模拟盘下单（买入或卖出）。订单会经过风控检查（日亏损熔断、单笔上限、频次上限）。如果代理会话设置了"需要审批"模式，订单将进入待审批状态。重试时请带上同一个 idempotencyKey，避免重复下单。Place a paper trading order (buy or sell). Orders go through risk gates; in approval mode the order stays pending. Reuse the same idempotencyKey when retrying so a lost response cannot double-fill.',
+  list_orders:
+    '获取最近的模拟盘订单（含状态：已成交/待审批/被风控拦截）。Get recent paper trading orders (including status: filled/pending_approval/rejected).',
+  import_holdings:
+    '将持仓数据导入吵股（创建真实的持仓记录）。输入为股票代码、股数、成本价的列表。需要 trade 权限。Import holdings into Squabble (creates real holding records). Requires trade permission.',
+};
+
+/** Render Zod issues as one actionable sentence for the agent. */
+function formatIssues(tool: string, error: z.ZodError): string {
+  const details = error.issues
+    .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+    .join('; ');
+  return `Invalid arguments for ${tool} / ${tool} 参数不合法: ${details}`;
 }
 
 @Injectable()
@@ -167,102 +201,38 @@ export class McpService {
     };
   }
 
-  /** List all tool descriptors. */
-  getTools(): ToolDescriptor[] {
-    return [
-      {
-        name: 'get_portfolio',
-        description: '获取模拟盘账户概览：现金、净值、持仓（含现价和浮盈亏）、今日盈亏、AI 盯盘状态。Get the paper trading account overview: cash, equity, positions with live prices and unrealized P&L, today\'s P&L, and bot status.',
-        inputSchema: {
-          type: 'object',
-          properties: {},
-        },
-      },
-      {
-        name: 'get_quotes',
-        description: '获取股票实时行情。支持美股（如 AAPL）、港股（如 0700）、A股（如 600519）。Get live stock quotes. Supports US (AAPL), HK (0700), and CN (600519) markets.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            tickers: {
-              type: 'array',
-              items: { type: 'string' },
-              description: '股票代码列表，如 ["AAPL", "0700", "600519"]',
-            },
-          },
-          required: ['tickers'],
-        },
-      },
-      {
-        name: 'get_research_report',
-        description: '获取指定股票的最新 AI 深度研究报告（多空辩论、批评者审视、风控检查、评级）。Get the latest AI deep research report for a stock (bull/bear debate, critic review, risk gates, rating).',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            ticker: {
-              type: 'string',
-              description: '股票代码，如 "NVDA"',
-            },
-          },
-          required: ['ticker'],
-        },
-      },
-      {
-        name: 'place_paper_order',
-        description: '在模拟盘下单（买入或卖出）。订单会经过风控检查（日亏损熔断、单笔上限、频次上限）。如果代理会话设置了"需要审批"模式，订单将进入待审批状态。Place a paper trading order (buy or sell). Orders go through risk gates. If the session requires approval, the order will be pending until the user approves it.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            accountId: { type: 'string', description: '当前 get_portfolio 返回的 accountId；切换实验后需重新读取。Use the accountId from the latest get_portfolio; refresh after switching experiments.' },
-            ticker: { type: 'string', description: '股票代码，如 "NVDA" 或 "0700"' },
-            side: { type: 'string', enum: ['buy', 'sell'], description: '方向' },
-            quantity: { type: 'number', description: '股数（正整数）' },
-            reason: { type: 'string', description: '下单理由（会展示给用户）' },
-          },
-          required: ['accountId', 'ticker', 'side', 'quantity'],
-        },
-      },
-      {
-        name: 'list_orders',
-        description: '获取最近的模拟盘订单（含状态：已成交/待审批/被风控拦截）。Get recent paper trading orders (including status: filled/pending_approval/rejected).',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            limit: { type: 'number', description: '返回条数（默认 10，最多 50）' },
-          },
-        },
-      },
-      {
-        name: 'import_holdings',
-        description: '将持仓数据导入吵股（创建真实的持仓记录）。输入为股票代码、股数、成本价的列表。Import holdings into Squabble (creates real holding records). Input is a list of ticker, shares, and cost basis.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            rows: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  ticker: { type: 'string' },
-                  shares: { type: 'number' },
-                  avgCost: { type: 'number' },
-                  company: { type: 'string' },
-                },
-                required: ['ticker', 'shares'],
-              },
-              description: '持仓列表',
-            },
-            source: { type: 'string', description: '来源标识，默认 "mcp"' },
-          },
-          required: ['rows'],
-        },
-      },
-    ];
+  /**
+   * List the tools this session may call. A read-only session never sees the
+   * write tools, so an agent cannot be tricked into calling one it may not use.
+   */
+  getTools(ctx?: McpSessionContext): ToolDescriptor[] {
+    const names = Object.keys(toolArgumentSchemas) as McpToolName[];
+    return names
+      .filter((name) => ctx?.permission === 'trade' || !WRITE_TOOLS.has(name))
+      .map((name) => ({
+        name,
+        description: TOOL_DESCRIPTIONS[name],
+        // Derived from the validating schema, so a tool can never advertise a
+        // parameter it does not check (or omit one it requires).
+        inputSchema: z.toJSONSchema(toolArgumentSchemas[name], { io: 'input' }) as Record<string, unknown>,
+      }));
   }
 
   /** Dispatch a tools/call request. */
   async callTool(ctx: McpSessionContext, name: string, args: Record<string, unknown>): Promise<unknown> {
     this.logger.log(`tool=${name} session=${ctx.name}`);
+    if (!isMcpToolName(name)) throw new BadRequestException(`未知工具: ${name}`);
+    // The authorization gate runs before any argument is read, so a read-only
+    // session cannot reach a write path even with a well-formed payload.
+    if (WRITE_TOOLS.has(name) && ctx.permission !== 'trade') {
+      throw new ForbiddenException(`This agent session is read-only and cannot call ${name}`);
+    }
+    const parsed = toolArgumentSchemas[name].safeParse(args);
+    if (!parsed.success) throw new BadRequestException(formatIssues(name, parsed.error));
+    return this.dispatch(ctx, name, parsed.data as Record<string, unknown>);
+  }
+
+  private async dispatch(ctx: McpSessionContext, name: McpToolName, args: Record<string, unknown>): Promise<unknown> {
     switch (name) {
       case 'get_portfolio':
         return this.toolGetPortfolio(ctx);
@@ -276,8 +246,6 @@ export class McpService {
         return this.toolListOrders(ctx, args);
       case 'import_holdings':
         return this.toolImportHoldings(ctx, args);
-      default:
-        throw new BadRequestException(`未知工具: ${name}`);
     }
   }
 
@@ -355,6 +323,8 @@ export class McpService {
   }
 
   private async toolPlaceOrder(ctx: McpSessionContext, args: Record<string, unknown>) {
+    // Arguments are already validated by `callTool`; permission is re-checked
+    // here because this method is also reachable from internal callers.
     if (ctx.permission !== 'trade') {
       throw new ForbiddenException('This agent session is read-only and cannot place orders');
     }
@@ -382,6 +352,7 @@ export class McpService {
       'agent',
       { sessionId: ctx.sessionId, agentName: ctx.name, approvalMode: ctx.approvalMode },
       false, true, undefined, undefined, undefined, expectedAccountId,
+      typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined,
     );
 
     // The placeOrder method returns the raw DB row; normalize for MCP.
