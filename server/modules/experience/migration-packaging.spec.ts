@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync,existsSync } from 'node:fs';
 test('Docker runtime contains every migration required by application startup',()=>{
-  const docker=readFileSync('Dockerfile','utf8'),provider=readFileSync('server/common/platform/database.provider.ts','utf8');
+  const docker=readFileSync('Dockerfile','utf8'),provider=readFileSync('server/common/platform/migration-runner.ts','utf8');
   const migrations=[...provider.matchAll(/'(\d\d_[^']+\.sql)'/gu)].map(m=>m[1]);
   const copiesDirectory=/^COPY\s+scripts\/db\/?\s+\.\/scripts\/db\/?\s*$/mu.test(docker);
   for(const file of migrations){

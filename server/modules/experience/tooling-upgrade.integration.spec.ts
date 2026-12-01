@@ -15,7 +15,7 @@ test('tooling fresh/upgrade catalogs match and replay preserves unknown receipts
   const current = readFileSync('scripts/db/01_schema.sql', 'utf8');
   const marker = '-- 53_agent_tool_runtime.sql';
   assert.ok(current.includes(marker));
-  const registry = [...readFileSync('server/common/platform/database.provider.ts', 'utf8')
+  const registry = [...readFileSync('server/common/platform/migration-runner.ts', 'utf8')
     .matchAll(/'(\d\d_[^']+\.sql)'/gu)].map(match => match[1]);
   const start = registry.indexOf('53_agent_tool_runtime.sql');
   assert.ok(start > 0);

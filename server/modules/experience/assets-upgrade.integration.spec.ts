@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 import { Client } from 'pg';
 
 const url = process.env.EXPERIENCE_TEST_DATABASE_URL ?? process.env.RESEARCH_TEST_DATABASE_URL;
-const startup = [...readFileSync('server/common/platform/database.provider.ts', 'utf8').matchAll(/'(\d\d_[^']+\.sql)'/gu)].map(match => match[1]);
+// The ordered startup list lives in migration-runner.ts; read that file rather
+// than the provider, which now only imports the runner.
+const startup = [...readFileSync('server/common/platform/migration-runner.ts', 'utf8').matchAll(/'(\d\d_[^']+\.sql)'/gu)].map(match => match[1]);
 const files = startup.slice(startup.indexOf('37_asset_ledger_integrity.sql'));
 const identifier = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 

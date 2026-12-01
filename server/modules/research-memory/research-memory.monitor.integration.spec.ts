@@ -35,6 +35,10 @@ test('production startup upgrades populated migration22 observations without rew
   await f.monitor.observe(owner, f.inventory, healthy, f.profile.id);
   await f.monitor.observe(owner, f.inventory, { ...healthy, quoteUsable: false }, f.profile.id);
   await client`ALTER TABLE research_monitor_events DROP COLUMN sequence CASCADE`;
+  // Roll the ledger back to the migration-22 shape too: startup applies only
+  // what the ledger does not record, so a database that still lists
+  // `23_monitor_observation_order.sql` as applied would never re-add the column.
+  await client`DELETE FROM squabble_migrations WHERE name = '23_monitor_observation_order.sql'`;
   await client`UPDATE research_monitor_events SET observation_key = observation->>'observationKey'`;
   const before = await client`SELECT * FROM research_monitor_events ORDER BY id`;
   const namespace = (await client`SELECT current_schema() AS name`)[0].name;
