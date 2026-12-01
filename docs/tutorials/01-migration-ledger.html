@@ -1,0 +1,342 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>01-migration-ledger 大白话精讲 · 启动迁移台账：让数据库升级只发生一次</title><style>
+:root {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --paper: #ffffff;
+  --ink: #17253a;
+  --muted: #55667d;
+  --line: #dce5f2;
+  --brand: #0f6251;
+  --brand-soft: #e8f6f2;
+  --accent: #1d4ed8;
+  --accent-soft: #eef4ff;
+  --warm: #b45309;
+  --warm-soft: #fff8eb;
+  --rose: #be123c;
+  --rose-soft: #fff1f2;
+  --purple: #6d28d9;
+  --purple-soft: #f5f3ff;
+  --code-bg: #0f172a;
+  --code-ink: #e2e8f0;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17.5px/1.9 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+main { max-width: 980px; margin: 0 auto; padding: 26px 22px 96px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.topnav {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  margin-bottom: 20px; font-size: 14.5px;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; border-radius: 999px;
+  background: var(--paper); border: 1px solid var(--line);
+  color: var(--ink); font-weight: 600;
+}
+.pill:hover { border-color: var(--brand); color: var(--brand); text-decoration: none; }
+header.hero {
+  background: linear-gradient(135deg, #0d443a 0%, #115e59 52%, #1e3a5f 100%);
+  color: #fff; padding: 36px 36px 32px; border-radius: 22px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.11);
+}
+header.hero .eyebrow {
+  display: inline-block; background: rgba(255,255,255,0.16);
+  padding: 4px 14px; border-radius: 999px; font-size: 13.5px; font-weight: 600;
+}
+header.hero h1 {
+  font-size: clamp(25px, 3.5vw, 35px); line-height: 1.35; margin: 14px 0 14px;
+}
+.soul-box {
+  background: rgba(255,255,255,0.13); border: 1px solid rgba(255,255,255,0.26);
+  border-radius: 14px; padding: 16px 20px; margin-top: 14px; font-size: 17px; line-height: 1.75;
+}
+.soul-box b { color: #fde68a; }
+.reassure-bar {
+  background: #ecfdf5; border: 1px solid #a7f3d0; color: #064e3b;
+  border-radius: 16px; padding: 18px 22px; margin: 20px 0; font-size: 16.5px;
+}
+section.block {
+  background: var(--paper); border: 1px solid var(--line);
+  border-radius: 18px; padding: 28px 30px; margin: 22px 0;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.03);
+}
+section.block h2 {
+  font-size: 22.5px; margin: 0 0 16px; padding-bottom: 12px;
+  border-bottom: 2px solid var(--bg); color: #0f2942;
+}
+section.block h3 { font-size: 18.5px; margin: 22px 0 10px; color: #0f6251; }
+p { margin: 12px 0; }
+.map-note {
+  background: var(--accent-soft); border-left: 4px solid var(--accent);
+  padding: 14px 18px; border-radius: 0 12px 12px 0; margin: 14px 0;
+}
+.diagram-box {
+  background: #f8fafc; border: 1px solid var(--line); border-radius: 14px;
+  padding: 18px; margin: 18px 0; overflow-x: auto; text-align: center;
+}
+.diagram-box svg { max-width: 100%; height: auto; }
+.diagram-caption { font-size: 14px; color: var(--muted); margin-top: 8px; }
+.jargon-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 14px;
+}
+.jargon-card {
+  background: #f9fbfd; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15.5px;
+}
+.jargon-card b { display: inline-block; color: var(--accent); font-size: 15.5px; margin-bottom: 4px; }
+.triple-card {
+  border-radius: 14px; padding: 18px 22px; margin: 16px 0; border: 1px solid var(--line);
+}
+.triple-card.metaphor { background: var(--warm-soft); border-color: #fde68a; }
+.triple-card.story { background: #f8fafc; border-color: #cbd5e1; }
+.triple-card.summary { background: var(--brand-soft); border-color: #6ee7b7; }
+.triple-label {
+  display: inline-block; font-size: 13px; font-weight: 700; padding: 3px 10px;
+  border-radius: 999px; margin-bottom: 8px;
+}
+.triple-card.metaphor .triple-label { background: #fef3c7; color: #92400e; }
+.triple-card.story .triple-label { background: #e2e8f0; color: #1e293b; }
+.triple-card.summary .triple-label { background: #0f6251; color: #fff; }
+.dive-box {
+  border: 1px solid #ddd6fe; background: #fcfbff; border-radius: 16px;
+  padding: 20px 24px; margin: 18px 0;
+}
+.dive-box h3 { color: var(--purple); margin-top: 0; }
+.golden-quote {
+  background: var(--purple-soft); border-left: 4px solid var(--purple);
+  padding: 13px 18px; border-radius: 0 10px 10px 0; margin-top: 14px;
+  font-weight: 600; color: #3b0764;
+}
+code {
+  font: 14.5px/1.55 Consolas, "SFMono-Regular", Menlo, monospace;
+  background: #edf2f7; padding: 2px 6px; border-radius: 5px; color: #0f172a;
+}
+pre {
+  background: var(--code-bg); color: var(--code-ink); padding: 16px 18px;
+  border-radius: 12px; overflow-x: auto; font: 14px/1.65 Consolas, monospace;
+  margin: 12px 0; white-space: pre-wrap;
+}
+pre code { background: none; color: inherit; padding: 0; }
+.line-trans { list-style: none; padding: 0; margin: 12px 0 0; }
+.line-trans li { padding: 10px 14px; border-bottom: 1px dashed var(--line); font-size: 15.5px; }
+.line-trans li:last-child { border-bottom: none; }
+.recite-box {
+  background: linear-gradient(135deg, #eff6ff 0%, #ecfdf5 100%);
+  border: 2px solid #34d399; border-radius: 16px; padding: 22px 24px;
+  font-size: 17.5px; line-height: 1.95; color: #064e3b;
+}
+details.qa {
+  border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px;
+  margin: 14px 0; background: #fbfdff;
+}
+details.qa summary {
+  cursor: pointer; font-weight: 700; font-size: 17px; color: var(--ink); list-style: none;
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+details.qa summary::after {
+  content: "展开要点 ＋"; font-size: 12.5px; color: var(--accent);
+  background: var(--accent-soft); padding: 3px 11px; border-radius: 999px; white-space: nowrap;
+}
+details.qa[open] summary::after { content: "收起 －"; }
+details.qa .ans { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); font-size: 16px; }
+.ans ul { margin: 8px 0 10px; padding-left: 22px; }
+.ans li { margin-bottom: 6px; }
+.redline-box {
+  background: var(--rose-soft); border-left: 4px solid var(--rose);
+  padding: 14px 18px; border-radius: 0 12px 12px 0; margin-top: 18px; font-size: 15.5px; color: #881337;
+}
+.pager { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.tag-badge {
+  display: inline-block; font-size: 12.5px; padding: 2px 9px; border-radius: 6px;
+  font-weight: 700; background: var(--brand-soft); color: var(--brand);
+}
+.tag-badge.p0 { background: var(--rose-soft); color: var(--rose); }
+.tag-badge.p1 { background: var(--warm-soft); color: var(--warm); }
+footer { margin-top: 44px; text-align: center; color: var(--muted); font-size: 14px; }
+@media (max-width: 640px) {
+  body { font-size: 16.5px; }
+  main { padding: 14px 12px 64px; }
+  header.hero, section.block { padding: 20px 18px; }
+}
+</style></head><body><main><nav class="topnav"><a class="pill" href="index.html">🏠 返回私教课总目录</a></nav>
+    <header class="hero">
+      <span class="eyebrow">第 0 波 · 地基与止血 · 编号 01-migration-ledger · P0 · KNOWN_ISSUES E3 · migration-runner.ts</span>
+      <h1>启动迁移台账：让数据库升级只发生一次</h1>
+      <div class="soul-box">
+        <b>🎯 一句话总纲（这一篇的魂）：</b>每次启动都重放全部 SQL 的「无脑重播」，换成了「先查账本、只补欠账、账对不上就罢工」的<strong>有据可查升级</strong>。
+      </div>
+    </header>
+    <div class="reassure-bar">
+      <b>☕ 专属老师定心丸：</b>这讲不考你写 SQL，考的是你有没有「状态」这个概念。你就想：一个没有记账习惯的会计，每天上班第一件事是把去年所有凭证重抄一遍——迟早把自己抄乱。这一讲就是把账本补上。听完你会明白为什么几乎所有生产系统都要一张 <code>migrations</code> 表，以及为什么它必须带校验和。
+    </div>
+    
+    <section class="block">
+      <h2>🗺️ 第一站：先看地图，再扫除生词（你在哪？为啥要讲这个？）</h2>
+      <div class="map-note"><b>📍 你现在在全系统的哪个位置：</b>它在<strong>服务启动的最早阶段</strong>，比任何业务模块都早：<code>main.ts</code> 建数据库连接时调用 <code>runStartupMigrations</code>，跑完才轮到 Nest 装配 Controller 和 Service。它下面压着 67 个 <code>.sql</code> 文件，上面顶着整张数据库的当前形态。这一层塌了，后面所有业务都会在错误表结构上运行。</div>
+      <div class="diagram-box">
+        
+<svg viewBox="0 0 900 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="启动迁移台账在系统中的位置">
+  <defs>
+    <marker id="a1" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#1d4ed8"/>
+    </marker>
+  </defs>
+  <rect x="20" y="120" width="150" height="62" rx="12" fill="#eef4ff" stroke="#1d4ed8" stroke-width="2"/>
+  <text x="95" y="146" text-anchor="middle" font-size="14" font-weight="700" fill="#17253a">Nest 启动</text>
+  <text x="95" y="167" text-anchor="middle" font-size="12" fill="#55667d">main.ts → createDatabase</text>
+
+  <rect x="215" y="105" width="190" height="92" rx="12" fill="#e8f6f2" stroke="#0f6251" stroke-width="2"/>
+  <text x="310" y="130" text-anchor="middle" font-size="14" font-weight="700" fill="#0f6251">runStartupMigrations</text>
+  <text x="310" y="151" text-anchor="middle" font-size="12" fill="#55667d">拿 pg_advisory_lock</text>
+  <text x="310" y="170" text-anchor="middle" font-size="12" fill="#55667d">逐个比对台账</text>
+  <text x="310" y="188" text-anchor="middle" font-size="12" fill="#55667d">只跑没记录的</text>
+
+  <rect x="450" y="40" width="180" height="70" rx="12" fill="#fff8eb" stroke="#b45309" stroke-width="2"/>
+  <text x="540" y="66" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">STARTUP_MIGRATIONS</text>
+  <text x="540" y="87" text-anchor="middle" font-size="11.5" fill="#55667d">67 个文件名，顺序即顺序</text>
+  <text x="540" y="103" text-anchor="middle" font-size="11.5" fill="#55667d">migration-runner.ts</text>
+
+  <rect x="450" y="140" width="180" height="70" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="2"/>
+  <text x="540" y="166" text-anchor="middle" font-size="13" font-weight="700" fill="#3b0764">squabble_migrations</text>
+  <text x="540" y="187" text-anchor="middle" font-size="11.5" fill="#55667d">name / checksum</text>
+  <text x="540" y="203" text-anchor="middle" font-size="11.5" fill="#55667d">applied_by / duration_ms</text>
+
+  <rect x="450" y="240" width="180" height="55" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="540" y="264" text-anchor="middle" font-size="13" font-weight="700" fill="#17253a">scripts/db/*.sql</text>
+  <text x="540" y="283" text-anchor="middle" font-size="11.5" fill="#55667d">真正干活的 SQL</text>
+
+  <rect x="700" y="105" width="175" height="92" rx="12" fill="#fff1f2" stroke="#be123c" stroke-width="2"/>
+  <text x="787" y="130" text-anchor="middle" font-size="13" font-weight="700" fill="#881337">三种结局</text>
+  <text x="787" y="152" text-anchor="middle" font-size="11.5" fill="#55667d">跳过（已记账）</text>
+  <text x="787" y="170" text-anchor="middle" font-size="11.5" fill="#55667d">执行（没记账）</text>
+  <text x="787" y="188" text-anchor="middle" font-size="11.5" fill="#55667d">报错（文件变了）</text>
+
+  <line x1="170" y1="151" x2="212" y2="151" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a1)"/>
+  <line x1="405" y1="140" x2="447" y2="80" stroke="#b45309" stroke-width="2" marker-end="url(#a1)"/>
+  <line x1="405" y1="155" x2="447" y2="170" stroke="#6d28d9" stroke-width="2" marker-end="url(#a1)"/>
+  <line x1="540" y1="210" x2="540" y2="237" stroke="#94a3b8" stroke-width="2" marker-end="url(#a1)"/>
+  <line x1="405" y1="180" x2="697" y2="151" stroke="#be123c" stroke-width="2" marker-end="url(#a1)"/>
+</svg>
+
+        <div class="diagram-caption">图 1-1　启动迁移台账的四条边：清单给顺序、账本给进度、SQL 干活、三种结局收场。</div>
+      </div>
+      <h3>📖 术语人话翻译表（先把黑话扒光，绝不带着问号往下走）</h3>
+      <div class="jargon-grid"><div class="jargon-card"><b>🔹 迁移（migration）</b><div>人话就是：一条「把数据库从旧样子改成新样子」的 SQL 脚本，比如加一列、建一张表。</div></div><div class="jargon-card"><b>🔹 幂等（idempotent）</b><div>人话就是：同一件事做一遍和做十遍，结果一样。<code>CREATE TABLE IF NOT EXISTS</code> 就是幂等的。</div></div><div class="jargon-card"><b>🔹 台账 / 账本（ledger）</b><div>人话就是：一本记录「哪些活儿已经干过了」的登记册，防止重复干。</div></div><div class="jargon-card"><b>🔹 校验和（checksum）</b><div>人话就是：给文件内容算一个指纹。内容改一个字，指纹就全变。</div></div><div class="jargon-card"><b>🔹 advisory lock（咨询锁）</b><div>人话就是：数据库提供的一把「排队号牌」，谁先拿到谁先干，别人在门口等着，不是锁表。</div></div><div class="jargon-card"><b>🔹 重放（replay）</b><div>人话就是：把之前跑过的脚本再跑一遍。没账本的系统每次启动都在重放。</div></div><div class="jargon-card"><b>🔹 漂移（drift）</b><div>人话就是：账本上记的是 A 版本，磁盘上的文件却被人偷偷改成了 B 版本。</div></div></div>
+    </section>
+    
+    <section class="block">
+      <h2>🔁 第二站：核心概念连讲三遍（比喻 + 故事 + 工程总结，刻进脑子里！）</h2>
+      <div class="triple-card metaphor">
+        <span class="triple-label">第 1 遍 · 生活大白话比喻（贯穿全文）</span>
+        <p style="margin:6px 0 0">把启动迁移想成<strong>小区物业的年度检修</strong>。老物业没有台账，每次换班都把所有住户的门锁重新装一遍——装到第三年，有户人家的门框已经被螺丝拧烂了。新物业进门先翻<strong>检修登记本</strong>：登记本上说 3 号楼去年换过锁，那就跳过；说 5 号楼没记录，那就去换；最狠的是——登记本上写的是「A 型锁」，现场一看装的是「B 型锁」，立刻停工上报，因为有人偷偷改过施工图。这本登记本，就是 <code>squabble_migrations</code> 表。</p>
+      </div>
+      <div class="triple-card story">
+        <span class="triple-label">第 2 遍 · 真实翻车小故事（如果不这么干会怎样？）</span>
+        <p>旧代码长这样：<code>for (const name of [...67 个文件名]) { 读文件; 执行; }</code>。没有 if，没有查询，<strong>每次启动无条件全跑一遍</strong>。表结构类的语句因为写了 <code>IF NOT EXISTS</code> 所以看不出问题，但里面混着数据修正语句。</p><p><code>42_user_strategy_runtime.sql</code> 里有一句 <code>UPDATE investment_policies SET status = &#x27;paused&#x27;, revision = revision + 1</code>。它的本意是「把旧版遗留的运行中策略暂停掉」，只在升级那一次该生效。结果每次重启，所有符合条件的策略 <code>revision</code> 就 +1 一次。用户看到的是：策略莫名其妙被暂停，版本号一直涨，而且怎么改都改不回来——因为下次启动又给你 +1。</p><p>更阴的是第二个坑：某天有人修了个 SQL 的笔误，直接改了这个文件。生产上早就跑过了，于是新代码启动时又把「改过的」SQL 跑了一遍，在已经有数据的表上执行了本该只对新库执行的语句。没有任何机制能发现「这个文件跟上个月跑的不是同一份」。</p>
+      </div>
+      <div class="triple-card summary">
+        <span class="triple-label">第 3 遍 · 精炼工程版总结（记住这句话！）</span>
+        <p style="margin:6px 0 0;font-weight:600;color:#064e3b">记住这句话：<strong>迁移系统的本质不是「执行 SQL」，而是「维护一个可验证的已执行状态」</strong>。清单管顺序，账本管进度，校验和管完整性，咨询锁管并发——四样缺一，升级就不可重复、不可审计。</p>
+      </div>
+    </section>
+    
+    <section class="block">
+      <h2>🐢 第三站：难点慢放室（越反直觉、面试官越爱抠的地方，咱停下来掰碎了讲）</h2>
+      
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 1：为什么「先写账本」和「先执行」的顺序不能反？</h3>
+          <p>你可能第一反应：当然是先执行 SQL，成功了再记账啊，失败就不记，多合理。</p><p>但注意啊，重点来了——如果<strong>先执行、后记账</strong>，而进程恰好在两者之间被 kill（容器 OOM、发布滚动重启、机器掉电），那么 SQL 已经生效，账本上却没有这条记录。下次启动一看「没记录」，又跑一遍。对于 <code>CREATE TABLE IF NOT EXISTS</code> 无所谓，但对于 <code>UPDATE ... revision + 1</code> 就是重复扣款。</p><p>反过来，如果<strong>先记账、后执行</strong>，进程在中间挂掉，账本说有、实际没跑，那就是「欠账不补」，表结构缺一块，业务直接 500。</p><p>所以真正的答案是：<strong>两件事必须在同一个事务里</strong>。代码里是 <code>await sql.begin(async (tx) =&gt; { await tx.unsafe(migration.sql); await tx\</code>INSERT INTO ...\<code>; })</code>——SQL 和记账共用一个 <code>tx</code>，要么都成、要么都回滚。数据库事务在这里不是「顺手用一下」，它是这套机制唯一能自洽的支点。</p>
+          <div class="golden-quote">💎 面试镇场金句：「迁移的执行和记账必须同事务，因为进程可以在任意指令处死亡；分两次提交就等于允许出现『改了库没记账』或『记了账没改库』两种不可能自愈的状态。」</div>
+        </div>
+        
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 2：为什么已有数据库第一次接入台账，不能「补跑一遍」？</h3>
+          <p>这是最反直觉的一处。你想想上线场景：老系统跑了一年，库里什么表都有，就是没有 <code>squabble_migrations</code> 这张表。新版本部署上去，台账是空的。这时候如果老老实实「台账空 → 那就全跑一遍」，会怎样？</p><p>会炸。因为那 67 个文件里有大量 <code>ALTER TABLE ADD COLUMN</code>（虽然有 IF NOT EXISTS 兜着），还有数据修正语句——它们会在<strong>已经修正过的数据上再修正一次</strong>。</p><p>所以代码里有个专门的判断：<code>const legacySchema = byName.size === 0 &amp;&amp; (await hasBaseSchema(sql))</code>。翻译成人话：<strong>账本是空的，但业务表已经存在 → 这是个老库</strong>。这时候走 <code>adoptLegacy</code>：把 67 个文件全部<strong>登记为「已采用」但一条都不执行</strong>，只算校验和。</p><p>这相当于物业接手老小区时，不重新装锁，而是先做一遍全面勘察，把「现状」登记成基准。从此以后，账本只对<strong>新增</strong>的文件生效。这个分支是整个迁移器里最容易被写漏、也最容易在生产上炸库的地方。</p>
+          <div class="golden-quote">💎 面试镇场金句：「空账本 + 非空业务表 = 老库接管，只能『登记现状』不能『重放历史』；否则升级动作会在已经升级过的数据上二次生效。」</div>
+        </div>
+        
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 3：为什么校验和要在「启动时」检查，而不是在 CI 里检查？</h3>
+          <p>有人会问：CI 里跑一下 lint 不就行了，干嘛每次启动都算 sha256，多浪费。</p><p>因为 CI 管不住两件事。第一，<strong>CI 检查的是代码，不是数据库</strong>。CI 里没有生产库，它不知道生产上到底跑过哪些文件、跑的是哪个版本。第二，<strong>改文件的可能不是代码提交</strong>，而是运维手工 <code>psql -f</code> 执行过一次热修——这种情况 CI 完全看不见。</p><p>只有启动时，代码（文件内容）和数据库（账本记录）<strong>同时在场</strong>，才能做这个比对。<code>if (known !== null &amp;&amp; known !== migration.checksum) throw new MigrationDriftError(...)</code> 这一行就是那道闸门：宁可启动失败、服务起不来，也不能带着一个「不知道被谁改过」的数据库继续跑。</p><p>这就是所谓的 <strong>fail fast（快速失败）</strong>：让问题在启动的 3 秒内暴露，而不是在三天后某笔数据算错时才发现。</p>
+          <div class="golden-quote">💎 面试镇场金句：「校验和必须在启动时比，因为只有那一刻代码和数据库状态同时在场；CI 只能验证代码一致，验证不了『生产库跑过哪个版本』。」</div>
+        </div>
+        
+    </section>
+    
+    <section class="block">
+      <h2>🔍 第四站：极简代码翻译官（只看最核心几行，逐句翻译成人话）</h2>
+      <p style="font-size:15px;color:var(--muted)">📂 真实源码落点：<code>server/common/platform/migration-runner.ts</code> ｜ <code>scripts/db/02_migration_ledger.sql</code></p>
+      <p>下面这段是迁移器的主循环，去掉错误分支后大约 20 行。它同时体现了「查账 → 比对 → 同事务执行」三件事，是整个 E3 修复的心脏。</p>
+      <pre><code>for (const migration of migrations) {
+  const known = byName.get(migration.name);
+  if (known !== undefined) {
+    if (known !== null &amp;&amp; known !== migration.checksum) {
+      throw new MigrationDriftError(migration.name, known, migration.checksum);
+    }
+    skipped.push(migration.name);
+    continue;
+  }
+  const startedAt = Date.now();
+  await sql.begin(async (tx) =&gt; {
+    await tx.unsafe(migration.sql);
+    await tx`INSERT INTO ${tx(MIGRATION_LEDGER)}
+      (name, checksum, applied_by, duration_ms, applied_at)
+      VALUES (${migration.name}, ${migration.checksum}, ${appliedBy},
+              ${Date.now() - startedAt}, ${now().toISOString()}::timestamptz)
+      ON CONFLICT (name) DO NOTHING`;
+  });
+  applied.push(migration.name);
+}</code></pre>
+      <ul class="line-trans"><li><code>for (const migration of migrations)</code><br>👉 <b>人话翻译：</b>按 STARTUP_MIGRATIONS 的书写顺序一个个来，顺序就是依赖顺序，不做拓扑排序。</li><li><code>const known = byName.get(migration.name)</code><br>👉 <b>人话翻译：</b>先翻账本：这个名字有没有记录？byName 是启动时一次性把台账读进内存的 Map。</li><li><code>if (known !== undefined)</code><br>👉 <b>人话翻译：</b>有记录 → 说明跑过，进跳过分支；没记录 → 往下走去执行。</li><li><code>if (known !== null &amp;&amp; known !== migration.checksum)</code><br>👉 <b>人话翻译：</b>账本上有指纹，且和磁盘文件算出来的不一致 → 文件被人改过，直接抛错停工。</li><li><code>throw new MigrationDriftError(...)</code><br>👉 <b>人话翻译：</b>宁可服务起不来，也不带着来路不明的库继续跑。这就是 fail fast。</li><li><code>skipped.push(migration.name); continue;</code><br>👉 <b>人话翻译：</b>跳过也要记一笔（只是内存里的统计），方便日志里看清楚这次跳过了哪些。</li><li><code>await sql.begin(async (tx) =&gt; {</code><br>👉 <b>人话翻译：</b>关键：开一个事务。下面两件事要么都成、要么都回滚。</li><li><code>await tx.unsafe(migration.sql);</code><br>👉 <b>人话翻译：</b>在事务里执行真正的 SQL 文件内容。unsafe 表示原样执行，不做参数化。</li><li><code>INSERT INTO ... ON CONFLICT (name) DO NOTHING</code><br>👉 <b>人话翻译：</b>同事务内记账。ON CONFLICT 兜住极端并发下的重复插入。</li><li><code>duration_ms: Date.now() - startedAt</code><br>👉 <b>人话翻译：</b>顺手记下这条迁移跑了多久，以后排查「启动为什么慢」有据可查。</li></ul>
+    </section>
+    
+    <section class="block">
+      <h2>🎯 第五站：收尾上考场（30 秒背诵稿 + 连环追问拆解）</h2>
+      <h3>① 🎤 30 秒面试背诵版（在车上念三遍，张嘴就能直接说！）</h3>
+      <div class="recite-box">启动迁移这块，原来的问题是每次启动无条件重放全部 67 个 SQL，没有账本，所以数据修正语句会反复生效，而且文件被人改过也发现不了。我们的做法是加一张 <code>squabble_migrations</code> 台账，记名字和 sha256 校验和。启动时先拿 advisory lock 保证只有一个实例在跑，然后逐个比对：账本有且指纹一致就跳过，没记录就在事务里执行 SQL 并记账，指纹不一致就抛错让启动失败。老库接管时只登记不重放，避免在已升级的数据上二次生效。</div>
+      <h3 style="margin-top:28px">② 🔥 面试官大概率追问的 4 个问题 + 答题要点</h3>
+      
+        <details class="qa" open>
+          <summary>🔥 必考追问 1：为什么不用现成的迁移框架，比如 Flyway、Prisma Migrate 或 Knex？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你是不是「见框架就上」，还是真的理解这套机制的最小必要构件。</p>
+            <p><b>🗣️ 开口第一句定调：</b>我先说结论：这个项目的部署形态是「单容器 + 自托管」，引入外部迁移工具会带来额外的运行时依赖和版本耦合。</p>
+            <ul><li>这套机制的核心只有四样：有序清单、台账表、校验和、咨询锁。四样加起来不到 200 行，没有黑盒。</li><li>自研的好处是 SQL 文件就是纯 SQL，DBA 可以直接审、可以直接手工执行，不依赖任何工具链。</li><li>代价是要自己维护，所以必须有集成测试覆盖「全新安装」「增量升级」「并发启动」「文件漂移」四条路径——这四条我都有测试。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 2：advisory lock 和普通的行锁、表锁有什么区别？为什么选它？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你对 Postgres 锁模型的真实理解，很多人只会说「加锁」但说不清锁在哪。</p>
+            <p><b>🗣️ 开口第一句定调：</b>关键区别是：advisory lock 锁的不是数据行，而是一个由应用自己约定的整数键。</p>
+            <ul><li>行锁和表锁要求「先有一行数据或一张表」才能锁，而迁移启动时可能连表都还没有，锁无可锁。</li><li>advisory lock 是会话级的，<code>pg_advisory_lock(key)</code> 拿不到就阻塞等待，<code>pg_advisory_unlock(key)</code> 释放，正好匹配「多个实例同时启动、只让一个干活」的场景。</li><li>它不会阻塞业务查询，因为它不锁任何业务对象——这是它比 <code>LOCK TABLE</code> 更合适的地方。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 3：如果两个实例同时启动，第二个会一直等着吗？会不会超时？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你有没有想过「锁等待」这个副作用，以及分布式启动的实际行为。</p>
+            <p><b>🗣️ 开口第一句定调：</b>会等，而且这是刻意的——第二个实例等第一个跑完，然后发现账本已经齐了，直接跳过。</p>
+            <ul><li><code>pg_advisory_lock</code> 是阻塞式获取，没有超时参数，所以第二个实例会一直排队到第一个释放。</li><li>由于第一个实例跑完后账本已完整，第二个实例醒来后所有迁移都命中「已记录」，实际只花几毫秒。</li><li>风险是如果第一个实例卡死，第二个会一直等。生产上通常配合容器启动超时（healthcheck / startupProbe）来兜底，而不是在锁上加超时。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 4：校验和用的是文件原文的 sha256，那如果只是加了一行注释呢？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你知不知道「校验和太严格」带来的运维摩擦，这是真实落地时必然被问到的问题。</p>
+            <p><b>🗣️ 开口第一句定调：</b>加注释也会变指纹，也会触发 MigrationDriftError——这是有意的严格，不是 bug。</p>
+            <ul><li>因为校验和算的是文件字节内容，注释也是字节，所以任何改动都会变。</li><li>这样设计的理由是：一旦允许「小改动不算」，就要定义什么叫小，而定义本身就是漏洞——有人会往注释里塞 SQL。</li><li>正确的做法是「新增一个迁移文件去改」，而不是回头改已执行的文件。这也是所有迁移框架的通用纪律。</li></ul>
+          </div>
+        </details>
+        
+      <div class="redline-box"><b>⚠️ 诚实边界提醒（守住这里绝不翻车）：</b><ul style="margin:6px 0 0;padding-left:20px"><li>这套台账是<strong>自研</strong>的，不是 Flyway / Prisma Migrate / Knex，面试时不要说成用了某个现成框架。</li><li>它只覆盖<strong>启动迁移</strong>（<code>STARTUP_MIGRATIONS</code> 里的 67 个文件），基础 schema <code>01_schema.sql</code> 是单独执行并单独记账的，不是同一批。</li><li>没有实现「回滚 / down 迁移」，只有向前。项目里也没有 <code>migrate:down</code> 这类命令，别说有。</li><li>没有做迁移的依赖拓扑排序，顺序完全靠清单里手写的先后。</li></ul></div>
+    </section>
+    <div class="pager"><a class="pill" href="index.html">← 返回总目录</a><a class="pill" href="02-mcp-authorization.html">下一讲：02-mcp-authorization →</a></div><footer>专属技术讲解老师（tech-tutor）离线零外链图文讲义 · 每一处路径与机制均锚定真实源码</footer></main></body></html>

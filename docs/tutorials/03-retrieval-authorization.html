@@ -1,0 +1,348 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>03-retrieval-authorization 大白话精讲 · 检索授权：为什么「查出来再筛」必然出错</title><style>
+:root {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --paper: #ffffff;
+  --ink: #17253a;
+  --muted: #55667d;
+  --line: #dce5f2;
+  --brand: #0f6251;
+  --brand-soft: #e8f6f2;
+  --accent: #1d4ed8;
+  --accent-soft: #eef4ff;
+  --warm: #b45309;
+  --warm-soft: #fff8eb;
+  --rose: #be123c;
+  --rose-soft: #fff1f2;
+  --purple: #6d28d9;
+  --purple-soft: #f5f3ff;
+  --code-bg: #0f172a;
+  --code-ink: #e2e8f0;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17.5px/1.9 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+main { max-width: 980px; margin: 0 auto; padding: 26px 22px 96px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.topnav {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  margin-bottom: 20px; font-size: 14.5px;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; border-radius: 999px;
+  background: var(--paper); border: 1px solid var(--line);
+  color: var(--ink); font-weight: 600;
+}
+.pill:hover { border-color: var(--brand); color: var(--brand); text-decoration: none; }
+header.hero {
+  background: linear-gradient(135deg, #0d443a 0%, #115e59 52%, #1e3a5f 100%);
+  color: #fff; padding: 36px 36px 32px; border-radius: 22px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.11);
+}
+header.hero .eyebrow {
+  display: inline-block; background: rgba(255,255,255,0.16);
+  padding: 4px 14px; border-radius: 999px; font-size: 13.5px; font-weight: 600;
+}
+header.hero h1 {
+  font-size: clamp(25px, 3.5vw, 35px); line-height: 1.35; margin: 14px 0 14px;
+}
+.soul-box {
+  background: rgba(255,255,255,0.13); border: 1px solid rgba(255,255,255,0.26);
+  border-radius: 14px; padding: 16px 20px; margin-top: 14px; font-size: 17px; line-height: 1.75;
+}
+.soul-box b { color: #fde68a; }
+.reassure-bar {
+  background: #ecfdf5; border: 1px solid #a7f3d0; color: #064e3b;
+  border-radius: 16px; padding: 18px 22px; margin: 20px 0; font-size: 16.5px;
+}
+section.block {
+  background: var(--paper); border: 1px solid var(--line);
+  border-radius: 18px; padding: 28px 30px; margin: 22px 0;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.03);
+}
+section.block h2 {
+  font-size: 22.5px; margin: 0 0 16px; padding-bottom: 12px;
+  border-bottom: 2px solid var(--bg); color: #0f2942;
+}
+section.block h3 { font-size: 18.5px; margin: 22px 0 10px; color: #0f6251; }
+p { margin: 12px 0; }
+.map-note {
+  background: var(--accent-soft); border-left: 4px solid var(--accent);
+  padding: 14px 18px; border-radius: 0 12px 12px 0; margin: 14px 0;
+}
+.diagram-box {
+  background: #f8fafc; border: 1px solid var(--line); border-radius: 14px;
+  padding: 18px; margin: 18px 0; overflow-x: auto; text-align: center;
+}
+.diagram-box svg { max-width: 100%; height: auto; }
+.diagram-caption { font-size: 14px; color: var(--muted); margin-top: 8px; }
+.jargon-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 14px;
+}
+.jargon-card {
+  background: #f9fbfd; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15.5px;
+}
+.jargon-card b { display: inline-block; color: var(--accent); font-size: 15.5px; margin-bottom: 4px; }
+.triple-card {
+  border-radius: 14px; padding: 18px 22px; margin: 16px 0; border: 1px solid var(--line);
+}
+.triple-card.metaphor { background: var(--warm-soft); border-color: #fde68a; }
+.triple-card.story { background: #f8fafc; border-color: #cbd5e1; }
+.triple-card.summary { background: var(--brand-soft); border-color: #6ee7b7; }
+.triple-label {
+  display: inline-block; font-size: 13px; font-weight: 700; padding: 3px 10px;
+  border-radius: 999px; margin-bottom: 8px;
+}
+.triple-card.metaphor .triple-label { background: #fef3c7; color: #92400e; }
+.triple-card.story .triple-label { background: #e2e8f0; color: #1e293b; }
+.triple-card.summary .triple-label { background: #0f6251; color: #fff; }
+.dive-box {
+  border: 1px solid #ddd6fe; background: #fcfbff; border-radius: 16px;
+  padding: 20px 24px; margin: 18px 0;
+}
+.dive-box h3 { color: var(--purple); margin-top: 0; }
+.golden-quote {
+  background: var(--purple-soft); border-left: 4px solid var(--purple);
+  padding: 13px 18px; border-radius: 0 10px 10px 0; margin-top: 14px;
+  font-weight: 600; color: #3b0764;
+}
+code {
+  font: 14.5px/1.55 Consolas, "SFMono-Regular", Menlo, monospace;
+  background: #edf2f7; padding: 2px 6px; border-radius: 5px; color: #0f172a;
+}
+pre {
+  background: var(--code-bg); color: var(--code-ink); padding: 16px 18px;
+  border-radius: 12px; overflow-x: auto; font: 14px/1.65 Consolas, monospace;
+  margin: 12px 0; white-space: pre-wrap;
+}
+pre code { background: none; color: inherit; padding: 0; }
+.line-trans { list-style: none; padding: 0; margin: 12px 0 0; }
+.line-trans li { padding: 10px 14px; border-bottom: 1px dashed var(--line); font-size: 15.5px; }
+.line-trans li:last-child { border-bottom: none; }
+.recite-box {
+  background: linear-gradient(135deg, #eff6ff 0%, #ecfdf5 100%);
+  border: 2px solid #34d399; border-radius: 16px; padding: 22px 24px;
+  font-size: 17.5px; line-height: 1.95; color: #064e3b;
+}
+details.qa {
+  border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px;
+  margin: 14px 0; background: #fbfdff;
+}
+details.qa summary {
+  cursor: pointer; font-weight: 700; font-size: 17px; color: var(--ink); list-style: none;
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+details.qa summary::after {
+  content: "展开要点 ＋"; font-size: 12.5px; color: var(--accent);
+  background: var(--accent-soft); padding: 3px 11px; border-radius: 999px; white-space: nowrap;
+}
+details.qa[open] summary::after { content: "收起 －"; }
+details.qa .ans { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); font-size: 16px; }
+.ans ul { margin: 8px 0 10px; padding-left: 22px; }
+.ans li { margin-bottom: 6px; }
+.redline-box {
+  background: var(--rose-soft); border-left: 4px solid var(--rose);
+  padding: 14px 18px; border-radius: 0 12px 12px 0; margin-top: 18px; font-size: 15.5px; color: #881337;
+}
+.pager { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.tag-badge {
+  display: inline-block; font-size: 12.5px; padding: 2px 9px; border-radius: 6px;
+  font-weight: 700; background: var(--brand-soft); color: var(--brand);
+}
+.tag-badge.p0 { background: var(--rose-soft); color: var(--rose); }
+.tag-badge.p1 { background: var(--warm-soft); color: var(--warm); }
+footer { margin-top: 44px; text-align: center; color: var(--muted); font-size: 14px; }
+@media (max-width: 640px) {
+  body { font-size: 16.5px; }
+  main { padding: 14px 12px 64px; }
+  header.hero, section.block { padding: 20px 18px; }
+}
+</style></head><body><main><nav class="topnav"><a class="pill" href="index.html">🏠 返回私教课总目录</a></nav>
+    <header class="hero">
+      <span class="eyebrow">第 0 波 · 地基与止血 · 编号 03-retrieval-authorization · P0 · KNOWN_ISSUES D3 · data-library.service.ts</span>
+      <h1>检索授权：为什么「查出来再筛」必然出错</h1>
+      <div class="soul-box">
+        <b>🎯 一句话总纲（这一篇的魂）：</b>权限过滤必须<strong>下推进 SQL 的 WHERE</strong>，而不是在结果集上做后置过滤——因为 <code>LIMIT</code> 在前，后置过滤必然既漏数据又说谎。
+      </div>
+    </header>
+    <div class="reassure-bar">
+      <b>☕ 专属老师定心丸：</b>这一讲有个特别值得记住的思维习惯：<strong>「先查后筛」在分页场景下几乎总是错的</strong>。这不是 SQL 技巧，是顺序问题——你筛的对象和你要的集合不是同一个东西。听懂这一点，以后写任何带 limit 的列表接口，都会本能地问自己：权限过滤在哪一步生效？
+    </div>
+    
+    <section class="block">
+      <h2>🗺️ 第一站：先看地图，再扫除生词（你在哪？为啥要讲这个？）</h2>
+      <div class="map-note"><b>📍 你现在在全系统的哪个位置：</b>它在<strong>团队研究链路的中段</strong>：一个团队 Agent 要写研究报告，会调用 <code>search_data_library</code> 工具去资料库里找素材。这个工具必须先搞清楚「这个成员被授权读哪些文档版本」，再拿着这个集合去查。往上一层是团队成员的 grant 配置，往下一层是 <code>DataLibraryService.search</code> 的 SQL。</div>
+      <div class="diagram-box">
+        
+<svg viewBox="0 0 900 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="检索授权下推到 SQL 的位置">
+  <defs>
+    <marker id="a3" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#1d4ed8"/>
+    </marker>
+  </defs>
+  <rect x="18" y="60" width="170" height="90" rx="12" fill="#e8f6f2" stroke="#0f6251" stroke-width="2"/>
+  <text x="103" y="85" text-anchor="middle" font-size="13" font-weight="700" fill="#0f6251">团队成员</text>
+  <text x="103" y="105" text-anchor="middle" font-size="11" fill="#55667d">member.sourceGrantIds</text>
+  <text x="103" y="123" text-anchor="middle" font-size="11" fill="#55667d">= 被点名授权的 grant</text>
+  <text x="103" y="140" text-anchor="middle" font-size="11" fill="#55667d">只有这些版本可读</text>
+
+  <rect x="215" y="55" width="200" height="100" rx="12" fill="#fff8eb" stroke="#b45309" stroke-width="2"/>
+  <text x="315" y="80" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">三重交集</text>
+  <text x="315" y="100" text-anchor="middle" font-size="11" fill="#55667d">① sourceKind = document_version</text>
+  <text x="315" y="117" text-anchor="middle" font-size="11" fill="#55667d">② 成员被授权了这个 grant</text>
+  <text x="315" y="134" text-anchor="middle" font-size="11" fill="#55667d">③ 在成员工作范围内</text>
+
+  <rect x="440" y="50" width="220" height="110" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="2"/>
+  <text x="550" y="75" text-anchor="middle" font-size="13" font-weight="700" fill="#3b0764">scope = { versionIds }</text>
+  <text x="550" y="96" text-anchor="middle" font-size="11" fill="#55667d">versionIds = grants.map(g =&gt; g.sourceId)</text>
+  <text x="550" y="114" text-anchor="middle" font-size="11" fill="#55667d">observedThrough = 数据截止时间</text>
+  <text x="550" y="132" text-anchor="middle" font-size="11" fill="#55667d">latestOnly = true</text>
+  <text x="550" y="150" text-anchor="middle" font-size="10.5" fill="#be123c">空数组 = 什么都没授权，不是不限</text>
+
+  <rect x="690" y="50" width="195" height="110" rx="12" fill="#eef4ff" stroke="#1d4ed8" stroke-width="2"/>
+  <text x="787" y="75" text-anchor="middle" font-size="13" font-weight="700" fill="#17253a">SQL WHERE 里生效</text>
+  <text x="787" y="96" text-anchor="middle" font-size="11" fill="#55667d">inArray(versions.id, scope.versionIds)</text>
+  <text x="787" y="114" text-anchor="middle" font-size="11" fill="#55667d">lte(versions.observedAt, cutoff)</text>
+  <text x="787" y="132" text-anchor="middle" font-size="11" fill="#55667d">LIMIT 之前就过滤完</text>
+  <text x="787" y="150" text-anchor="middle" font-size="10.5" fill="#0f6251">truncated 描述的是授权集</text>
+
+  <rect x="300" y="230" width="300" height="80" rx="12" fill="#fff1f2" stroke="#be123c" stroke-width="2"/>
+  <text x="450" y="256" text-anchor="middle" font-size="13" font-weight="700" fill="#881337">修复前：先查 latest 版本 → LIMIT → 再过滤</text>
+  <text x="450" y="278" text-anchor="middle" font-size="11" fill="#881337">后果：旧版本授权失效、truncated 说谎</text>
+  <text x="450" y="297" text-anchor="middle" font-size="11" fill="#881337">授权集为空时退化成「不限」，不是「查不到」</text>
+
+  <line x1="188" y1="105" x2="212" y2="105" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a3)"/>
+  <line x1="415" y1="105" x2="437" y2="105" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a3)"/>
+  <line x1="660" y1="105" x2="687" y2="105" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a3)"/>
+  <line x1="550" y1="160" x2="490" y2="227" stroke="#be123c" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#a3)"/>
+</svg>
+
+        <div class="diagram-caption">图 3-1　授权集怎么算出来、怎么下推进 SQL；红色虚线是修复前的错误路径。</div>
+      </div>
+      <h3>📖 术语人话翻译表（先把黑话扒光，绝不带着问号往下走）</h3>
+      <div class="jargon-grid"><div class="jargon-card"><b>🔹 grant（授权项）</b><div>人话就是：一张「允许某人读某份材料」的凭证，存在 <code>team_source_grants</code> 表里。</div></div><div class="jargon-card"><b>🔹 version（版本）</b><div>人话就是：同一份资料的第 N 次抓取结果。重新同步一次就多一个版本。</div></div><div class="jargon-card"><b>🔹 latestVersionId</b><div>人话就是：这份资料「当前最新」那个版本的 id，存在 <code>sources</code> 表上。</div></div><div class="jargon-card"><b>🔹 后置过滤（post-filter）</b><div>人话就是：先把数据全查出来，再在内存里把没权限的删掉。</div></div><div class="jargon-card"><b>🔹 下推（push down）</b><div>人话就是：把过滤条件塞进 SQL 的 WHERE，让数据库在取数阶段就排除掉。</div></div><div class="jargon-card"><b>🔹 数据截止（data cutoff）</b><div>人话就是：团队快照那个时间点，之后才抓到的新版本还没被授权。</div></div><div class="jargon-card"><b>🔹 truncated</b><div>人话就是：返回结果是不是被 limit 截断了，用来告诉调用方「还有更多」。</div></div></div>
+    </section>
+    
+    <section class="block">
+      <h2>🔁 第二站：核心概念连讲三遍（比喻 + 故事 + 工程总结，刻进脑子里！）</h2>
+      <div class="triple-card metaphor">
+        <span class="triple-label">第 1 遍 · 生活大白话比喻（贯穿全文）</span>
+        <p style="margin:6px 0 0">把这件事想成<strong>图书馆借书</strong>。你有一张借书证，上面写着「可借 A 区 3 号架」。老管理员的做法很怪：他先把全馆最新的一批书搬到桌上（这一步就是 <code>LIMIT</code>），然后一本本对照你的证，把不属于 A 区 3 号架的挑出去。结果你借到 0 本——因为最新那批书里恰好没有 A 区 3 号架的，而那本书明明在架上、明明你有权借。新管理员的做法是：<strong>先按你的证去 A 区 3 号架取书</strong>（下推），取够 limit 本就停。同一张证、同一个书架，结果完全不同。</p>
+      </div>
+      <div class="triple-card story">
+        <span class="triple-label">第 2 遍 · 真实翻车小故事（如果不这么干会怎样？）</span>
+        <p>旧 SQL 的 join 条件里写着 <code>eq(versions.id, sources.latestVersionId)</code>——它只 join「当前最新版本」。然后 <code>.limit(q.limit + 1)</code> 拿回一批。之后才在内存里按授权集合过滤。</p><p>第一个坑：<strong>重新同步后，旧版本授权失效</strong>。假设成员被授权的是 v3，某天这份资料重新抓取产生了 v4。<code>latestVersionId</code> 变成 v4，join 只命中 v4，而授权集里只有 v3 → 过滤后为空。成员明明有权读 v3，却什么都查不到。这就是测试用例名 <code>an authorized older version stays searchable after a re-sync</code> 守的东西。</p><p>第二个坑更阴：<strong><code>truncated</code> 说谎</strong>。<code>truncated</code> 的语义是「还有更多结果」，但旧代码是先 limit 再过滤，所以 <code>truncated</code> 描述的是「过滤前有没有更多」，而不是「你被授权的结果里有没有更多」。调用方看到 <code>truncated: false</code> 以为查全了，其实只是「没权限的那些还有很多」。</p><p>第三个坑最隐蔽，也最值得讲：<strong>授权集为空时的语义反转</strong>。旧代码在 <code>search_data_library</code> 里先算 <code>grants</code>，再拿 <code>grants.map(g =&gt; g.sourceId)</code> 去查版本表；一旦 <code>grants</code> 是空数组，<code>inArray(versions.id, [])</code> 这种写法在不同 ORM 版本下可能被优化掉，于是「这个成员什么都没被授权」悄悄变成了「这个成员不受限制」。修复时把这条边界写成了显式的第一行：空授权集直接返回 <code>RESEARCH_SOURCE_UNAVAILABLE</code>，而不是把空数组交给下游去猜。</p><p>顺带澄清一个容易记混的类型事实：<code>DataLibrarySourceDetail</code>（<code>shared/data-library.interface.ts:89-92</code>）只有 <code>source</code> 和 <code>versions</code> 两个字段，<code>latestVersionId</code> 挂在 <code>DataLibrarySource</code> 上（同文件 <code>:63</code>）。所以「从 detail 上取 latestVersionId 拿到 undefined」这种说法在类型层面就不成立——真实缺陷是 SQL 的 join 条件本身只认最新版，加上过滤发生在 LIMIT 之后。</p>
+      </div>
+      <div class="triple-card summary">
+        <span class="triple-label">第 3 遍 · 精炼工程版总结（记住这句话！）</span>
+        <p style="margin:6px 0 0;font-weight:600;color:#064e3b">记住这句话：<strong>分页接口的权限过滤必须在 LIMIT 之前生效，否则它过滤的不是你要返回的集合</strong>。「先查后筛」在无分页时只是浪费，在有分页时是功能错误。</p>
+      </div>
+    </section>
+    
+    <section class="block">
+      <h2>🐢 第三站：难点慢放室（越反直觉、面试官越爱抠的地方，咱停下来掰碎了讲）</h2>
+      
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 1：为什么「空授权集」必须显式返回空，而不能让 SQL 自己处理？</h3>
+          <p>代码里有一行特别不起眼：<code>if (scope?.versionIds.length === 0) return { items: [], ... }</code>。为什么不直接让 <code>inArray(versions.id, [])</code> 去查？反正空数组也查不出东西。</p><p>因为<strong>「查不出东西」和「不限」在 SQL 里长得很像，但在语义上天差地别</strong>。很多 ORM 或手写 SQL 会把「空数组条件」优化成「忽略这个条件」——<code>WHERE id IN ()</code> 在某些构造方式下会退化成 <code>WHERE TRUE</code>，于是一个「什么都没授权」的成员，突然能读到整个资料库。</p><p>所以这里的选择是：<strong>在进入 SQL 之前就短路返回</strong>。这行代码的注释写得很准：<code>An empty authorization set means &quot;nothing granted&quot;, not &quot;unrestricted&quot;.</code></p><p>这是一个通用的安全模式：<strong>默认拒绝（deny by default）</strong>。当「授权集为空」这种边界情况出现时，不要依赖下层组件的「合理推断」，要在这一层就明确地返回空。宁可多写一行 if，不要让语义交给运气。</p>
+          <div class="golden-quote">💎 面试镇场金句：「空授权集必须在应用层短路返回空集，不能下推给 SQL 自行处理；因为『空 IN 子句』极易被优化成『无条件』，默认拒绝才是安全默认值。」</div>
+        </div>
+        
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 2：为什么授权要按「版本」而不是按「资料」？</h3>
+          <p>你会觉得奇怪：授权一份文档，为什么要精确到某个版本？直接授权「这份资料」不行吗？</p><p>因为<strong>资料是会变的</strong>。同一份财报，v1 是原始抓取，v2 是修正了单位错误，v3 是补充了附注。如果只授权「资料」，那么资料一更新，之前基于 v1 写的结论就失去了可追溯性——你没法证明「当时我读到的是哪一版」。</p><p>更关键的是<strong>团队数据截止时间</strong>。团队做研究时会冻结一个时间点，之后抓到的数据不算数（避免用未来信息作弊）。如果授权只到「资料」级，那么截止时间之后新抓的版本会自动进入授权范围，等于让团队偷看了未来数据。按版本授权 + <code>observedThrough</code> 才能把这条线划清楚。</p><p>代价是复杂度：每次重新同步都要重新算授权集。但这是<strong>可审计性</strong>的必要成本——研究报告里的每一条引用都能追到「哪个版本的哪一段」，这在金融场景不是可选项。</p>
+          <div class="golden-quote">💎 面试镇场金句：「授权必须精确到版本而不是资料，因为资料会更新、团队有数据截止时间；按资料授权等于让重新同步后的新版本自动获得权限，也等于允许偷看未来数据。」</div>
+        </div>
+        
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 3：为什么还要 `validateReferences` 再校验一次？SQL 不是已经过滤了吗？</h3>
+          <p>这是典型的「不信任自己的下游」问题。SQL 里已经有 <code>inArray(versions.id, scope.versionIds)</code> 了，为什么返回结果前还要再查一遍 <code>validateReferences</code>？</p><p>因为<strong>授权集和最终返回之间还隔着一层转换</strong>。SQL 返回的是行，代码要把行映射成 <code>items</code>（含 excerpt、locator 等）。这个映射过程里如果有 bug，比如把 <code>version.id</code> 和 <code>source.id</code> 搞混了，就可能返回一个不在授权集里的引用。</p><p><code>validateReferences</code> 做的事很朴素：拿着返回的每个 <code>versionId</code>，重新按 <code>owner + deletedAt is null + enabled = true + versions.id in refs</code> 查一遍，确认它们真的存在且属于这个 owner。这是一次<strong>独立的、用不同查询路径的复核</strong>。</p><p>这就是「纵深防御」在数据层的体现：不是不信任 SQL，而是不信任「SQL 到返回对象」这一段代码。代价是多一次查询，收益是任何映射 bug 都不会变成越权泄露。对于金融数据的检索，这个代价很值。</p>
+          <div class="golden-quote">💎 面试镇场金句：「SQL 过滤之后仍要独立复核引用归属，因为『行到返回对象』的映射本身可能出错；纵深防御防的不是 SQL，是中间那段转换代码。」</div>
+        </div>
+        
+    </section>
+    
+    <section class="block">
+      <h2>🔍 第四站：极简代码翻译官（只看最核心几行，逐句翻译成人话）</h2>
+      <p style="font-size:15px;color:var(--muted)">📂 真实源码落点：<code>server/modules/data-library/data-library.service.ts</code> ｜ <code>server/modules/research-tools/research-tools.service.ts</code></p>
+      <p>下面这段是 <code>search</code> 的核心。注意三件事：空集短路、join 条件随 scope 变化、<code>inArray</code> 和 <code>lte</code> 都在 <code>.where()</code> 里——也就是 LIMIT 之前。</p>
+      <pre><code>const { scope } = options;
+// 空授权集 = 什么都没授权，不是「不限」
+if (scope?.versionIds.length === 0)
+  return { items: [], asOf: new Date().toISOString(), truncated: false };
+
+const rows = await this.db
+  .select({ source: sourceMetadataColumns, version: versions })
+  .from(sources)
+  .innerJoin(versions, and(
+    eq(versions.sourceId, sources.id),
+    eq(versions.owner, owner),
+    !scope || scope.latestOnly
+      ? eq(versions.id, sources.latestVersionId)
+      : undefined,
+  ))
+  .where(and(
+    eq(sources.owner, owner),
+    isNull(sources.deletedAt),
+    eq(sources.enabled, true),
+    match,
+    scope ? inArray(versions.id, scope.versionIds) : undefined,
+    scope?.observedThrough
+      ? lte(versions.observedAt, scope.observedThrough)
+      : undefined,
+  ))
+  .limit(q.limit + 1);</code></pre>
+      <ul class="line-trans"><li><code>if (scope?.versionIds.length === 0) return { items: [], ... }</code><br>👉 <b>人话翻译：</b>最关键的一行：空授权集在进 SQL 之前就返回空，杜绝「空 IN 变无条件」。</li><li><code>!scope || scope.latestOnly ? eq(versions.id, sources.latestVersionId) : undefined</code><br>👉 <b>人话翻译：</b>没有 scope 或要求最新版时才 join 最新版；有精确 scope 时放开这个限制。</li><li><code>scope ? inArray(versions.id, scope.versionIds) : undefined</code><br>👉 <b>人话翻译：</b>把授权集下推进 WHERE。这一句在 LIMIT 之前，所以过滤的是「要返回的集合」。</li><li><code>scope?.observedThrough ? lte(versions.observedAt, ...) : undefined</code><br>👉 <b>人话翻译：</b>团队数据截止：截止之后抓的版本不算数，防止用未来信息。</li><li><code>eq(versions.owner, owner)</code><br>👉 <b>人话翻译：</b>owner 隔离：连别人的版本都进不了结果集，这是第二道数据边界。</li><li><code>isNull(sources.deletedAt) / eq(sources.enabled, true)</code><br>👉 <b>人话翻译：</b>软删除和停用的资料不参与检索，避免「删了还能被搜到」。</li><li><code>.limit(q.limit + 1)</code><br>👉 <b>人话翻译：</b>多取一条用来判断 truncated。因为前面的过滤已经生效，这个 truncated 描述的是授权集。</li></ul>
+    </section>
+    
+    <section class="block">
+      <h2>🎯 第五站：收尾上考场（30 秒背诵稿 + 连环追问拆解）</h2>
+      <h3>① 🎤 30 秒面试背诵版（在车上念三遍，张嘴就能直接说！）</h3>
+      <div class="recite-box">资料库检索原来的问题是：SQL 只 join 每份资料的 <code>latestVersionId</code>，授权过滤放在 LIMIT 之后做。这导致两个后果：重新同步产生新版本后，成员被授权的旧版本查不到了；<code>truncated</code> 描述的是过滤前的集合，会说谎。还有一条边界：授权集为空时旧逻辑把空数组交给下游，语义上会从「什么都没授权」滑向「不受限制」。修法是把授权集作为 <code>scope.versionIds</code> 下推进 SQL 的 WHERE，在 LIMIT 之前生效；空授权集在应用层短路返回空，遵循默认拒绝；另外加一次 <code>validateReferences</code> 独立复核引用归属。</div>
+      <h3 style="margin-top:28px">② 🔥 面试官大概率追问的 4 个问题 + 答题要点</h3>
+      
+        <details class="qa" open>
+          <summary>🔥 必考追问 1：为什么 `truncated` 这个字段这么重要？它错了会怎样？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你知不知道「分页元数据说谎」在 AI Agent 场景下的实际危害。</p>
+            <p><b>🗣️ 开口第一句定调：</b>因为调用方是 Agent，它会根据 truncated 决定「要不要再查一轮」。</p>
+            <ul><li><code>truncated: false</code> 意味着「你看到的就是全部」。如果这个判断错了，Agent 会认为已经查全，直接开始写报告。</li><li>旧实现里 truncated 描述的是过滤前的集合，可能出现「truncated=false 但其实授权集里还有更多没返回」。</li><li>后果不是报错，是<strong>静默的结论偏差</strong>——报告基于不完整的素材写出来，而且看起来完全正常。这比报错更危险。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 2：如果团队有 500 个成员、每个成员授权 200 份文档，这个查询会不会很慢？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你有没有想过「授权集可能很大」这个规模化问题，以及索引设计。</p>
+            <p><b>🗣️ 开口第一句定调：</b>会有一个 IN 列表膨胀的问题，实际做法是靠索引和授权集规模控制来兜。</p>
+            <ul><li><code>versions.id</code> 是主键，<code>inArray</code> 走的是索引扫描，单次查询在几百个 id 的量级是可接受的。</li><li>真正的风险是授权集本身的计算成本：<code>listTeamSourceGrants</code> 要读整张 grant 表再在内存里三重交集。</li><li>规模再大会需要把授权关系物化成表（比如 <code>member_visible_versions</code>），用 join 代替 IN 列表——这是明确的后续演进方向，当前没做。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 3：`latestOnly` 这个开关为什么存在？直接总是精确版本不行吗？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你理解「个人场景」和「团队场景」的差异，不是所有调用方都有授权集。</p>
+            <p><b>🗣️ 开口第一句定调：</b>因为不是所有调用都有 scope——个人用户查自己的资料库时没有团队授权这回事。</p>
+            <ul><li>没有 scope 时（个人检索），语义是「查我自己的当前版本」，用 <code>latestVersionId</code> 是对的。</li><li>有 scope 时（团队检索），语义是「查被授权的那些精确版本」，这时不能限制成最新版。</li><li><code>latestOnly: true</code> 是团队路径下的折中：仍然只取当前版本，但同时受 <code>versionIds</code> 约束，两者取交集。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 4：`validateReferences` 多查一次，性能上值得吗？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你会不会做工程权衡，而不是无脑加校验。</p>
+            <p><b>🗣️ 开口第一句定调：</b>值得，因为这次查询是批量的、走主键的，成本远低于一次越权泄露的代价。</p>
+            <ul><li>它是一次 <code>inArray(versions.id, refs)</code> 的批量查询，不是 N+1，实测在毫秒级。</li><li>它防的是「SQL 到返回对象」的映射 bug，这类 bug 用单元测试很难覆盖全，用运行时复核更可靠。</li><li>如果将来结果集很大（比如 limit 上千），可以改成只在 debug 模式跑——但当前 limit 是几十的量级，没必要。</li></ul>
+          </div>
+        </details>
+        
+      <div class="redline-box"><b>⚠️ 诚实边界提醒（守住这里绝不翻车）：</b><ul style="margin:6px 0 0;padding-left:20px"><li>没有实现「按资料授权 + 自动继承新版本」，当前是严格的按版本授权，重新同步后需要重新配置 grant。</li><li>授权集的计算是在应用内存里做三重交集，没有物化成表，成员和文档数量很大时会成为瓶颈。</li><li><code>validateReferences</code> 只校验 owner 和存在性，不校验「这条引用是否在报告的允许范围内」——那是更上层的事。</li><li>没有做检索结果的审计日志（谁在什么时候查了什么），只有授权判定。</li></ul></div>
+    </section>
+    <div class="pager"><a class="pill" href="02-mcp-authorization.html">← 上一讲：02-mcp-authorization</a><a class="pill" href="04-structured-logging.html">下一讲：04-structured-logging →</a></div><footer>专属技术讲解老师（tech-tutor）离线零外链图文讲义 · 每一处路径与机制均锚定真实源码</footer></main></body></html>

@@ -1,0 +1,33 @@
+# Generated output and installed dependencies are never formatted.
+node_modules/
+dist/
+dist-server/
+coverage/
+build/
+.ui/
+source_package/
+
+# Lockfiles keep their own formatting; rewriting them creates churn without
+# changing meaning.
+package-lock.json
+
+# Fixtures and probe artefacts are byte-compared in tests, so their exact
+# layout is part of the contract.
+scripts/ui-probe/**/*.json
+workers/documents/fixtures/**/*.json
+workers/documents/model-manifest*.json
+deploy/chromium-seccomp.json
+
+# Skills carry their own front-matter layout and are validated by the
+# contributor checker rather than by prettier.
+.agents/skills/**/*.yaml
+.agents/skills/**/*.yml
+
+# Throwaway reports produced by local lint runs.
+.len-report.json
+.reflow-files.txt
+.all-changed.txt
+
+# Tutorial HTML is rendered from docs/tutorials/_data_*.py by build.py; its
+# layout belongs to the renderer template, not to prettier.
+docs/tutorials/*.html

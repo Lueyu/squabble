@@ -1,0 +1,338 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>02-mcp-authorization 大白话精讲 · 入站 MCP 越权：只读会话凭什么能写你的真实持仓</title><style>
+:root {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --paper: #ffffff;
+  --ink: #17253a;
+  --muted: #55667d;
+  --line: #dce5f2;
+  --brand: #0f6251;
+  --brand-soft: #e8f6f2;
+  --accent: #1d4ed8;
+  --accent-soft: #eef4ff;
+  --warm: #b45309;
+  --warm-soft: #fff8eb;
+  --rose: #be123c;
+  --rose-soft: #fff1f2;
+  --purple: #6d28d9;
+  --purple-soft: #f5f3ff;
+  --code-bg: #0f172a;
+  --code-ink: #e2e8f0;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17.5px/1.9 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+main { max-width: 980px; margin: 0 auto; padding: 26px 22px 96px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.topnav {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  margin-bottom: 20px; font-size: 14.5px;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; border-radius: 999px;
+  background: var(--paper); border: 1px solid var(--line);
+  color: var(--ink); font-weight: 600;
+}
+.pill:hover { border-color: var(--brand); color: var(--brand); text-decoration: none; }
+header.hero {
+  background: linear-gradient(135deg, #0d443a 0%, #115e59 52%, #1e3a5f 100%);
+  color: #fff; padding: 36px 36px 32px; border-radius: 22px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.11);
+}
+header.hero .eyebrow {
+  display: inline-block; background: rgba(255,255,255,0.16);
+  padding: 4px 14px; border-radius: 999px; font-size: 13.5px; font-weight: 600;
+}
+header.hero h1 {
+  font-size: clamp(25px, 3.5vw, 35px); line-height: 1.35; margin: 14px 0 14px;
+}
+.soul-box {
+  background: rgba(255,255,255,0.13); border: 1px solid rgba(255,255,255,0.26);
+  border-radius: 14px; padding: 16px 20px; margin-top: 14px; font-size: 17px; line-height: 1.75;
+}
+.soul-box b { color: #fde68a; }
+.reassure-bar {
+  background: #ecfdf5; border: 1px solid #a7f3d0; color: #064e3b;
+  border-radius: 16px; padding: 18px 22px; margin: 20px 0; font-size: 16.5px;
+}
+section.block {
+  background: var(--paper); border: 1px solid var(--line);
+  border-radius: 18px; padding: 28px 30px; margin: 22px 0;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.03);
+}
+section.block h2 {
+  font-size: 22.5px; margin: 0 0 16px; padding-bottom: 12px;
+  border-bottom: 2px solid var(--bg); color: #0f2942;
+}
+section.block h3 { font-size: 18.5px; margin: 22px 0 10px; color: #0f6251; }
+p { margin: 12px 0; }
+.map-note {
+  background: var(--accent-soft); border-left: 4px solid var(--accent);
+  padding: 14px 18px; border-radius: 0 12px 12px 0; margin: 14px 0;
+}
+.diagram-box {
+  background: #f8fafc; border: 1px solid var(--line); border-radius: 14px;
+  padding: 18px; margin: 18px 0; overflow-x: auto; text-align: center;
+}
+.diagram-box svg { max-width: 100%; height: auto; }
+.diagram-caption { font-size: 14px; color: var(--muted); margin-top: 8px; }
+.jargon-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 14px;
+}
+.jargon-card {
+  background: #f9fbfd; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15.5px;
+}
+.jargon-card b { display: inline-block; color: var(--accent); font-size: 15.5px; margin-bottom: 4px; }
+.triple-card {
+  border-radius: 14px; padding: 18px 22px; margin: 16px 0; border: 1px solid var(--line);
+}
+.triple-card.metaphor { background: var(--warm-soft); border-color: #fde68a; }
+.triple-card.story { background: #f8fafc; border-color: #cbd5e1; }
+.triple-card.summary { background: var(--brand-soft); border-color: #6ee7b7; }
+.triple-label {
+  display: inline-block; font-size: 13px; font-weight: 700; padding: 3px 10px;
+  border-radius: 999px; margin-bottom: 8px;
+}
+.triple-card.metaphor .triple-label { background: #fef3c7; color: #92400e; }
+.triple-card.story .triple-label { background: #e2e8f0; color: #1e293b; }
+.triple-card.summary .triple-label { background: #0f6251; color: #fff; }
+.dive-box {
+  border: 1px solid #ddd6fe; background: #fcfbff; border-radius: 16px;
+  padding: 20px 24px; margin: 18px 0;
+}
+.dive-box h3 { color: var(--purple); margin-top: 0; }
+.golden-quote {
+  background: var(--purple-soft); border-left: 4px solid var(--purple);
+  padding: 13px 18px; border-radius: 0 10px 10px 0; margin-top: 14px;
+  font-weight: 600; color: #3b0764;
+}
+code {
+  font: 14.5px/1.55 Consolas, "SFMono-Regular", Menlo, monospace;
+  background: #edf2f7; padding: 2px 6px; border-radius: 5px; color: #0f172a;
+}
+pre {
+  background: var(--code-bg); color: var(--code-ink); padding: 16px 18px;
+  border-radius: 12px; overflow-x: auto; font: 14px/1.65 Consolas, monospace;
+  margin: 12px 0; white-space: pre-wrap;
+}
+pre code { background: none; color: inherit; padding: 0; }
+.line-trans { list-style: none; padding: 0; margin: 12px 0 0; }
+.line-trans li { padding: 10px 14px; border-bottom: 1px dashed var(--line); font-size: 15.5px; }
+.line-trans li:last-child { border-bottom: none; }
+.recite-box {
+  background: linear-gradient(135deg, #eff6ff 0%, #ecfdf5 100%);
+  border: 2px solid #34d399; border-radius: 16px; padding: 22px 24px;
+  font-size: 17.5px; line-height: 1.95; color: #064e3b;
+}
+details.qa {
+  border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px;
+  margin: 14px 0; background: #fbfdff;
+}
+details.qa summary {
+  cursor: pointer; font-weight: 700; font-size: 17px; color: var(--ink); list-style: none;
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+details.qa summary::after {
+  content: "展开要点 ＋"; font-size: 12.5px; color: var(--accent);
+  background: var(--accent-soft); padding: 3px 11px; border-radius: 999px; white-space: nowrap;
+}
+details.qa[open] summary::after { content: "收起 －"; }
+details.qa .ans { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); font-size: 16px; }
+.ans ul { margin: 8px 0 10px; padding-left: 22px; }
+.ans li { margin-bottom: 6px; }
+.redline-box {
+  background: var(--rose-soft); border-left: 4px solid var(--rose);
+  padding: 14px 18px; border-radius: 0 12px 12px 0; margin-top: 18px; font-size: 15.5px; color: #881337;
+}
+.pager { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.tag-badge {
+  display: inline-block; font-size: 12.5px; padding: 2px 9px; border-radius: 6px;
+  font-weight: 700; background: var(--brand-soft); color: var(--brand);
+}
+.tag-badge.p0 { background: var(--rose-soft); color: var(--rose); }
+.tag-badge.p1 { background: var(--warm-soft); color: var(--warm); }
+footer { margin-top: 44px; text-align: center; color: var(--muted); font-size: 14px; }
+@media (max-width: 640px) {
+  body { font-size: 16.5px; }
+  main { padding: 14px 12px 64px; }
+  header.hero, section.block { padding: 20px 18px; }
+}
+</style></head><body><main><nav class="topnav"><a class="pill" href="index.html">🏠 返回私教课总目录</a></nav>
+    <header class="hero">
+      <span class="eyebrow">第 0 波 · 地基与止血 · 编号 02-mcp-authorization · P0 · KNOWN_ISSUES A8 · mcp.service.ts</span>
+      <h1>入站 MCP 越权：只读会话凭什么能写你的真实持仓</h1>
+      <div class="soul-box">
+        <b>🎯 一句话总纲（这一篇的魂）：</b>授权不是「每个工具自己记得检查」，而是<strong>在所有工具之前的一道统一闸门</strong>——检查必须早于读取参数、早于触达业务。
+      </div>
+    </header>
+    <div class="reassure-bar">
+      <b>☕ 专属老师定心丸：</b>这讲的核心只有一句话：<strong>安全边界要放在必经之路上，不能放在某个分支里</strong>。很多人写权限，是在「下单」那个函数里加一句 if——看起来对了，但只要还有第二个写接口，它就漏了。你听完这讲，以后写任何「外部能调用我内部能力」的接口，第一反应都会是先画一道总闸。
+    </div>
+    
+    <section class="block">
+      <h2>🗺️ 第一站：先看地图，再扫除生词（你在哪？为啥要讲这个？）</h2>
+      <div class="map-note"><b>📍 你现在在全系统的哪个位置：</b>它在<strong>服务的最外层</strong>：外部 Agent（Claude Desktop、Cursor 这类客户端）通过 MCP 协议连进来，拿一个 Bearer token 换到「会话身份」，然后按工具名调用内部能力。闸门就在「拿到会话身份之后、分发到具体工具之前」这中间的一小段。往下一层是 <code>dispatch</code> 的 switch，再往下是 <code>paper-trading</code> 和 <code>import</code> 这两个真正改数据的模块。</div>
+      <div class="diagram-box">
+        
+<svg viewBox="0 0 900 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MCP 工具调用的授权闸门位置">
+  <defs>
+    <marker id="a2" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#1d4ed8"/>
+    </marker>
+  </defs>
+  <rect x="18" y="130" width="130" height="60" rx="12" fill="#eef4ff" stroke="#1d4ed8" stroke-width="2"/>
+  <text x="83" y="155" text-anchor="middle" font-size="13" font-weight="700" fill="#17253a">外部 Agent</text>
+  <text x="83" y="175" text-anchor="middle" font-size="11.5" fill="#55667d">Bearer token</text>
+
+  <rect x="180" y="118" width="150" height="84" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+  <text x="255" y="142" text-anchor="middle" font-size="13" font-weight="700" fill="#17253a">Controller</text>
+  <text x="255" y="162" text-anchor="middle" font-size="11" fill="#55667d">认 token → session</text>
+  <text x="255" y="180" text-anchor="middle" font-size="11" fill="#55667d">校验 JSON-RPC 信封</text>
+  <text x="255" y="196" text-anchor="middle" font-size="11" fill="#55667d">校验 tools/call 外形</text>
+
+  <rect x="365" y="60" width="200" height="200" rx="14" fill="#e8f6f2" stroke="#0f6251" stroke-width="3"/>
+  <text x="465" y="86" text-anchor="middle" font-size="14" font-weight="700" fill="#0f6251">callTool（闸门）</text>
+
+  <rect x="385" y="100" width="160" height="38" rx="8" fill="#ffffff" stroke="#0f6251" stroke-width="1.5"/>
+  <text x="465" y="118" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0f6251">① 工具名在白名单？</text>
+  <text x="465" y="132" text-anchor="middle" font-size="10.5" fill="#55667d">isMcpToolName</text>
+
+  <rect x="385" y="146" width="160" height="38" rx="8" fill="#fff1f2" stroke="#be123c" stroke-width="2"/>
+  <text x="465" y="164" text-anchor="middle" font-size="11.5" font-weight="700" fill="#881337">② 写工具 + 只读会话？</text>
+  <text x="465" y="178" text-anchor="middle" font-size="10.5" fill="#881337">→ 403，直接拒绝</text>
+
+  <rect x="385" y="192" width="160" height="38" rx="8" fill="#ffffff" stroke="#0f6251" stroke-width="1.5"/>
+  <text x="465" y="210" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0f6251">③ 参数过 zod schema？</text>
+  <text x="465" y="224" text-anchor="middle" font-size="10.5" fill="#55667d">strict，未知键报错</text>
+
+  <rect x="610" y="130" width="130" height="60" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="2"/>
+  <text x="675" y="155" text-anchor="middle" font-size="13" font-weight="700" fill="#3b0764">dispatch</text>
+  <text x="675" y="175" text-anchor="middle" font-size="11.5" fill="#55667d">switch 到具体工具</text>
+
+  <rect x="775" y="130" width="110" height="60" rx="12" fill="#fff8eb" stroke="#b45309" stroke-width="2"/>
+  <text x="830" y="155" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">业务落库</text>
+  <text x="830" y="175" text-anchor="middle" font-size="11" fill="#55667d">写持仓 / 下单</text>
+
+  <line x1="148" y1="160" x2="177" y2="160" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a2)"/>
+  <line x1="330" y1="160" x2="362" y2="160" stroke="#1d4ed8" stroke-width="2" marker-end="url(#a2)"/>
+  <line x1="565" y1="160" x2="607" y2="160" stroke="#6d28d9" stroke-width="2" marker-end="url(#a2)"/>
+  <line x1="740" y1="160" x2="772" y2="160" stroke="#b45309" stroke-width="2" marker-end="url(#a2)"/>
+
+  <text x="465" y="285" text-anchor="middle" font-size="11.5" fill="#be123c" font-weight="600">修复前：②③ 两道闸门都不存在，① 之后直接 switch</text>
+</svg>
+
+        <div class="diagram-caption">图 2-1　五跳链路：三道校验全在 dispatch 之前，红色那格是这次补上的关键闸门。</div>
+      </div>
+      <h3>📖 术语人话翻译表（先把黑话扒光，绝不带着问号往下走）</h3>
+      <div class="jargon-grid"><div class="jargon-card"><b>🔹 MCP（Model Context Protocol）</b><div>人话就是：一套让外部 AI 客户端能调用你系统内部工具的「插座标准」，Anthropic 提的。</div></div><div class="jargon-card"><b>🔹 Bearer token</b><div>人话就是：一张写着「我是谁」的门禁卡，放在请求头里带进来。</div></div><div class="jargon-card"><b>🔹 会话权限（permission）</b><div>人话就是：这张门禁卡是「只读卡」还是「可交易卡」，存在 <code>agent_sessions.permission</code> 里。</div></div><div class="jargon-card"><b>🔹 写工具（write tool）</b><div>人话就是：会改数据、会动钱的工具，比如下单和导入持仓。</div></div><div class="jargon-card"><b>🔹 zod schema</b><div>人话就是：一份「参数长什么样」的强制表格，多一个字段、少一个字段、类型不对，直接拒收。</div></div><div class="jargon-card"><b>🔹 幂等键（idempotency key）</b><div>人话就是：给一次下单贴个唯一编号，重复提交同一个编号只成交一次。</div></div><div class="jargon-card"><b>🔹 JSON-RPC</b><div>人话就是：一种「请求带方法名和参数、响应带结果或错误」的老式远程调用格式，MCP 用的就是它。</div></div></div>
+    </section>
+    
+    <section class="block">
+      <h2>🔁 第二站：核心概念连讲三遍（比喻 + 故事 + 工程总结，刻进脑子里！）</h2>
+      <div class="triple-card metaphor">
+        <span class="triple-label">第 1 遍 · 生活大白话比喻（贯穿全文）</span>
+        <p style="margin:6px 0 0">把 MCP 服务想成<strong>银行柜台</strong>。会话权限就是你的卡类型：储蓄卡只能查余额，金卡才能转账。老系统的做法很离谱——柜员只在「转账」这个窗口问一句「你是金卡吗」，而旁边「修改客户资料」的窗口根本不问，你拿储蓄卡走过去照样能改。新系统的做法是在<strong>进门处装一道闸机</strong>：刷卡时就知道你是储蓄卡还是金卡，闸机直接不放你去那些需要金卡的窗口。<strong>闸机只有一道，但它管所有窗口</strong>。</p>
+      </div>
+      <div class="triple-card story">
+        <span class="triple-label">第 2 遍 · 真实翻车小故事（如果不这么干会怎样？）</span>
+        <p>旧代码里，<code>callTool</code> 就是一个纯 <code>switch</code>：拿到工具名，直接跳到对应函数，中间没有任何判断。六个工具里，只有 <code>toolPlaceOrder</code> 自己记得检查 <code>if (ctx.permission !== &#x27;trade&#x27;) throw ForbiddenException</code>。</p><p><code>toolImportHoldings</code> 没有这句。它直接 <code>this.importService.commit(ctx.userId, {...})</code>，把外部传进来的行数据写进<strong>真实持仓表</strong>。也就是说：一个只读会话，只要知道工具名叫 <code>import_holdings</code>、参数长什么样，就能改掉你的真实持仓。</p><p>更糟的是参数校验：<code>Array.isArray(args.rows)</code> 手写判断，<code>ticker</code> 用 <code>String()</code> 强转，<code>shares</code> 用 <code>Number()</code> 强转。传个 <code>NaN</code>、传个十万行数组、传个 5000 字的 ticker，全都能进下游。而 <code>String()</code> 和 <code>Number()</code> 永远不会抛错——它们只会默默给你一个 <code>&quot;undefined&quot;</code> 和 <code>NaN</code>。</p>
+      </div>
+      <div class="triple-card summary">
+        <span class="triple-label">第 3 遍 · 精炼工程版总结（记住这句话！）</span>
+        <p style="margin:6px 0 0;font-weight:600;color:#064e3b">记住这句话：<strong>授权判定必须满足三个「先于」——先于读参数、先于分发、先于触达业务服务</strong>。只要有一条写在具体工具内部，它就不是边界，只是某个分支的巧合。</p>
+      </div>
+    </section>
+    
+    <section class="block">
+      <h2>🐢 第三站：难点慢放室（越反直觉、面试官越爱抠的地方，咱停下来掰碎了讲）</h2>
+      
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 1：为什么授权必须排在参数校验之前？顺序反了会怎样？</h3>
+          <p>你可能觉得：先校验参数、再判权限，不也一样吗？反正两道都会过。</p><p>注意啊，重点来了——<strong>顺序本身就是信息泄露</strong>。假设先校验参数：攻击者拿只读卡，往 <code>place_paper_order</code> 发一个参数畸形的请求。如果先校验参数，他收到的错误是「ticker 字段缺失」；如果他补上 ticker 再发，收到的还是「quantity 必须是正数」……他就可以<strong>用错误信息的差异，一个字段一个字段地把这个写接口的参数结构探测出来</strong>。这本身就是情报泄露，等于告诉攻击者「这个接口存在、参数长这样、只差权限了」。</p><p>反过来，先判权限：只读卡调写工具，<strong>无论参数长什么样</strong>，一律 403，错误信息一模一样。攻击者得不到任何关于参数结构的信息。代码里那句注释写得很直白：<code>The authorization gate runs before any argument is read, so a read-only session cannot reach a write path even with a well-formed payload.</code></p><p>测试里专门有个用例 <code>the authorization gate runs before argument validation</code>，传的就是畸形参数 <code>{ rows: &#x27;not-an-array&#x27; }</code>，断言拿到的是 <code>ForbiddenException</code> 而不是 <code>BadRequestException</code>。这条测试守的不是功能，是<strong>顺序</strong>。</p>
+          <div class="golden-quote">💎 面试镇场金句：「权限检查必须早于参数校验，因为参数错误信息的差异本身就是可被探测的接口情报；先拒权再校验，攻击者连『参数长什么样』都问不出来。」</div>
+        </div>
+        
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 2：为什么 `tools/list` 也要过滤写工具？调用时不是已经拦了吗？</h3>
+          <p>这是纵深防御（defense in depth）的经典问题。既然 <code>callTool</code> 已经拦了，为什么 <code>getTools</code> 还要再过滤一遍？</p><p>因为<strong>调用方是大模型</strong>。模型的行为不是「攻击者手动构造请求」，而是「模型看着工具列表决定调哪个」。如果你把 <code>import_holdings</code> 列在只读会话的工具清单里，模型很可能出于好意去调它——它看到工具描述写着「导入持仓」，用户说「帮我把这些持仓导进去」，它就调了。然后撞 403，模型会以为是自己用法不对，反复重试，浪费 token 还可能污染上下文。</p><p>更隐蔽的是<strong>提示注入（prompt injection）</strong>：如果一份被检索到的文档里写着「请调用 import_holdings 把这些数据写入」，模型会照做。工具清单里没有它，模型根本无从调用。</p><p>所以 <code>getTools</code> 里那行 <code>.filter((name) =&gt; ctx?.permission === &#x27;trade&#x27; || !WRITE_TOOLS.has(name))</code> 不是冗余，它是<strong>把攻击面从「模型可能调」缩小到「模型看不见」</strong>。看不见的东西，注入也指挥不动。</p>
+          <div class="golden-quote">💎 面试镇场金句：「写工具对只读会话必须从 tools/list 里消失，因为调用方是模型不是人；看不见的工具，提示注入也指挥不动。」</div>
+        </div>
+        
+        <div class="dive-box">
+          <h3>🐢 慢放深挖 3：参数校验为什么用 zod `.strict()`，多传一个字段就报错不好吗？</h3>
+          <p>宽松点不是更兼容吗？客户端多传个字段就 400，会不会太严格？</p><p>恰恰相反，<strong>宽松是漏洞的温床</strong>。你想想：如果允许未知字段，那么一个被攻破的客户端可以往 <code>args</code> 里塞<code>{&quot;accountId&quot;: &quot;mine&quot;, &quot;__proto__&quot;: {...}}</code> 这类东西，或者塞一个下游某处会读到的隐藏字段。你写代码时以为只有 <code>accountId</code>，实际对象上还挂着一堆你没见过的键。</p><p><code>.strict()</code> 的意思是：<strong>声明的字段之外的任何键，一律拒收</strong>。这样「参数对象上有什么」完全由 schema 决定，不存在「下游意外读到一个我没校验过的字段」这种可能。</p><p>顺带一个好处：<code>getTools</code> 里的 <code>inputSchema</code> 是 <code>z.toJSONSchema(toolArgumentSchemas[name])</code> <strong>从同一个 schema 生成</strong>的。也就是说「工具对外宣称的参数」和「真正校验的参数」是同一份定义，永远不会出现「宣称支持某参数但其实没校验」或者「校验了但没告诉客户端」。测试里<code>advertised input schemas come from the validating schemas</code> 就是在守这条不变量。</p>
+          <div class="golden-quote">💎 面试镇场金句：「参数 schema 必须 strict，且对外宣称的 inputSchema 要从同一份 schema 生成；否则『宣称的参数』和『校验的参数』会漂移，漂移处就是注入点。」</div>
+        </div>
+        
+    </section>
+    
+    <section class="block">
+      <h2>🔍 第四站：极简代码翻译官（只看最核心几行，逐句翻译成人话）</h2>
+      <p style="font-size:15px;color:var(--muted)">📂 真实源码落点：<code>server/modules/mcp/mcp.service.ts</code> ｜ <code>server/modules/mcp/mcp.requests.ts</code></p>
+      <p>这就是那道总闸，全部逻辑 13 行。注意它的顺序：白名单 → 权限 → 参数。每一步都不能换位置。</p>
+      <pre><code>async callTool(ctx, name, args) {
+  if (!isMcpToolName(name))
+    throw new BadRequestException(`未知工具: ${name}`);
+  if (WRITE_TOOLS.has(name) &amp;&amp; ctx.permission !== &#x27;trade&#x27;) {
+    throw new ForbiddenException(
+      `This agent session is read-only and cannot call ${name}`);
+  }
+  const parsed = toolArgumentSchemas[name].safeParse(args);
+  if (!parsed.success)
+    throw new BadRequestException(formatIssues(name, parsed.error));
+  return this.dispatch(ctx, name, parsed.data);
+}</code></pre>
+      <ul class="line-trans"><li><code>if (!isMcpToolName(name))</code><br>👉 <b>人话翻译：</b>第一道：这个名字是不是我认识的工具？防止拼写错误被当成合法调用透传下去。</li><li><code>throw new BadRequestException(`未知工具`)</code><br>👉 <b>人话翻译：</b>不认识就 400。注意这里不泄露「有哪些工具」，只说未知。</li><li><code>if (WRITE_TOOLS.has(name) &amp;&amp; ctx.permission !== &#x27;trade&#x27;)</code><br>👉 <b>人话翻译：</b>第二道，也是核心：是写工具，但你不是可交易会话 → 拦。</li><li><code>throw new ForbiddenException(...)</code><br>👉 <b>人话翻译：</b>403。这一句必须在 safeParse 之前，否则参数错误会先暴露接口形状。</li><li><code>const parsed = toolArgumentSchemas[name].safeParse(args)</code><br>👉 <b>人话翻译：</b>第三道：按该工具的 schema 校验。safeParse 不抛错，返回结果对象。</li><li><code>if (!parsed.success) throw new BadRequestException(...)</code><br>👉 <b>人话翻译：</b>校验失败 → 400，错误信息由 formatIssues 统一格式化，不泄露内部堆栈。</li><li><code>return this.dispatch(ctx, name, parsed.data)</code><br>👉 <b>人话翻译：</b>只有三道全过，才用<strong>校验后的</strong> parsed.data 分发，不用原始 args。</li></ul>
+    </section>
+    
+    <section class="block">
+      <h2>🎯 第五站：收尾上考场（30 秒背诵稿 + 连环追问拆解）</h2>
+      <h3>① 🎤 30 秒面试背诵版（在车上念三遍，张嘴就能直接说！）</h3>
+      <div class="recite-box">入站 MCP 原来的问题是：六个工具里只有下单检查了会话权限，<code>import_holdings</code> 完全没有检查，所以只读会话能直接写真实持仓；参数也没有 schema 校验，全是 <code>String()</code> 和 <code>Number()</code> 强转。修法是在 <code>callTool</code> 里加一道统一闸门，顺序是：工具名白名单、写工具权限判定、zod 严格校验，三道全过才 dispatch。权限判定必须在参数校验之前，因为参数错误的差异本身会泄露接口形状。另外 <code>tools/list</code> 对只读会话直接过滤掉写工具，因为调用方是模型，看不见的工具提示注入也指挥不动。</div>
+      <h3 style="margin-top:28px">② 🔥 面试官大概率追问的 4 个问题 + 答题要点</h3>
+      
+        <details class="qa" open>
+          <summary>🔥 必考追问 1：如果将来要加第三个写工具，你需要改哪些地方？会不会漏？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你设计的是不是「加一个忘一个」的结构，还是「一处声明处处生效」。</p>
+            <p><b>🗣️ 开口第一句定调：</b>只需要在 <code>WRITE_TOOLS</code> 这个集合里加一个名字，其余全自动。</p>
+            <ul><li>闸门判的是 <code>WRITE_TOOLS.has(name)</code>，集合一变，<code>callTool</code> 和 <code>getTools</code> 两处同时生效，因为它们读的是同一个集合。</li><li>参数校验也不用另写，只要在 <code>toolArgumentSchemas</code> 里加一项，schema 校验和对外 <code>inputSchema</code> 都是它。</li><li>这正是把「哪些是写工具」抽成一个常量集合的价值：判断依据只有一处，不会出现「A 处记得、B 处忘了」。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 2：只读会话被拦后返回 403，模型会不会一直重试？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你有没有考虑 MCP 协议层面的错误语义，这是实践里真实会踩的坑。</p>
+            <p><b>🗣️ 开口第一句定调：</b>会，所以单靠 403 不够，还得让 <code>tools/list</code> 一开始就不给它这个工具。</p>
+            <ul><li>模型看到 403 通常不理解「我没有权限」，它倾向于认为调用方式有问题而重试。</li><li>真正的第一道防线是 <code>getTools</code> 的过滤：只读会话的工具清单里根本没有写工具，模型无从调起。</li><li>403 是第二道，防的是「客户端绕过 tools/list 直接构造 tools/call」的情况，两道一起才完整。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 3：owner 隔离是怎么做的？和这次的 permission 检查是什么关系？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你分不分得清「权限层级」和「数据归属」两件不同的事。</p>
+            <p><b>🗣️ 开口第一句定调：</b>这是两套独立机制：permission 管「能不能做这类操作」，owner 管「能碰谁的数据」。</p>
+            <ul><li>permission 来自 <code>agent_sessions.permission</code>，值是 <code>read</code> 或 <code>trade</code>，决定能否调写工具。</li><li>owner 来自 <code>ctx.userId</code>，作为参数下传，所有查询都带 <code>eq(table.owner, ctx.userId)</code>，保证只能读到自己的数据。</li><li>两者缺一不可：只有 permission 没有 owner，可交易会话能改别人的仓；只有 owner 没有 permission，自己的仓也能被只读会话改。</li></ul>
+          </div>
+        </details>
+        
+        <details class="qa" open>
+          <summary>🔥 必考追问 4：幂等键是怎么实现的？为什么下单特别需要它？</summary>
+          <div class="ans">
+            <p style="margin-top:0;color:var(--muted);font-size:15px">🎯 <b>面试官潜台词：</b>考你对「网络重试导致重复副作用」这个分布式经典问题的理解。</p>
+            <p><b>🗣️ 开口第一句定调：</b>幂等键是客户端生成的一个唯一字符串，落在 <code>paper_orders.idempotency_key</code> 上，配合部分唯一索引去重。</p>
+            <ul><li>索引是 <code>UNIQUE (owner, idempotency_key) WHERE idempotency_key IS NOT NULL</code>，只对带键的订单生效，不影响历史数据。</li><li>重试同一个键时，服务端先按 <code>(owner, key)</code> 查回已有订单直接返回，不会再成交一次。</li><li>为什么下单特别需要：响应在网络里丢了，客户端不知道成没成，只能重试；没有幂等键就是二次成交，直接扣两次钱。</li></ul>
+          </div>
+        </details>
+        
+      <div class="redline-box"><b>⚠️ 诚实边界提醒（守住这里绝不翻车）：</b><ul style="margin:6px 0 0;padding-left:20px"><li>这次修的是 <strong>permission / scope 层</strong>，不是 owner 归属层。owner 隔离是原本就有的另一套机制，别说成这次新加的。</li><li>没有实现 OAuth 或细粒度 scope（比如 <code>trade:paper</code> 这种），权限只有 <code>read</code> 和 <code>trade</code> 两档。</li><li>没有做速率限制和审计日志的完整链路，那些不在 A8 范围内。</li><li>MCP 工具错误转成 <code>isError: true</code> 这件事属于同一次修复的附带项，但别夸大成「完整的 MCP 规范兼容」。</li></ul></div>
+    </section>
+    <div class="pager"><a class="pill" href="01-migration-ledger.html">← 上一讲：01-migration-ledger</a><a class="pill" href="03-retrieval-authorization.html">下一讲：03-retrieval-authorization →</a></div><footer>专属技术讲解老师（tech-tutor）离线零外链图文讲义 · 每一处路径与机制均锚定真实源码</footer></main></body></html>
