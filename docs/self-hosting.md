@@ -299,7 +299,7 @@ Recheck [health](http://localhost:3000/api/health), authentication mode and
 existing saved data without starting research or confirming a strategy.
 Opening an automatic research entry can start work, so use read-only views.
 Startup applies the explicit SQL registry in
-[`database.provider.ts`](../server/common/platform/database.provider.ts).
+[`migration-runner.ts`](../server/common/platform/migration-runner.ts).
 Use that source's current list and order; numbering is not contiguous.
 Fresh databases receive the consolidated `01_schema.sql` first. Never apply
 that base schema to a populated installation or infer migration state from a
