@@ -1,11 +1,11 @@
 import { ConflictException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { DRIZZLE_DATABASE, type PostgresJsDatabase } from '../../common/platform';
 import { agentRuntimeEvents as events, agentRuntimeRuns as runs, agentRuntimeSteps as steps, agentToolInvocations as invocations } from '../../database/agent-tooling.schema';
 import { decryptSecret, encryptSecret } from '../settings/settings-security';
-import { assertFrozenInputSnapshot, assertRuntimeExecutionPolicy, canonicalHash } from './runtime-contract';
-import type { RuntimeFrozenInputSnapshot, RuntimeIdentity } from '../../../shared/research-runtime.interface';
+import { assertFrozenInputSnapshot, assertRuntimeExecutionPolicy, assertRuntimeTransition, canonicalHash } from './runtime-contract';
+import { isRuntimeState, type RuntimeFrozenInputSnapshot, type RuntimeIdentity, type RuntimeState, type RuntimeTransition } from '../../../shared/research-runtime.interface';
 import { lockMemoryOwner } from '../research-memory/research-memory.fence';
 
 type Tx = Parameters<Parameters<PostgresJsDatabase['transaction']>[0]>[0];
@@ -49,14 +49,19 @@ export class RuntimeJournalService {
   private assertLease(row: Run, token: string): void {
     if (row.leaseToken !== token || !row.leaseUntil || row.leaseUntil <= new Date()) throw new ConflictException('RUNTIME_LEASE_EXPIRED');
   }
+  private asState(state: string): RuntimeState {
+    if (!isRuntimeState(state)) throw new ConflictException('RUNTIME_STATE_INVALID');
+    return state;
+  }
   private async hasPending(tx: Tx, owner: string, id: string): Promise<boolean> {
     const models = await tx.select({ id: steps.id }).from(steps).where(and(eq(steps.owner, owner), eq(steps.runId, id), eq(steps.state, 'dispatched'))).limit(1);
     const tools = await tx.select({ id: invocations.id }).from(invocations).where(and(eq(invocations.owner, owner), eq(invocations.runId, id),
       inArray(invocations.state, ['dispatched', 'provider_unknown']), isNull(invocations.resultEnc))).limit(1);
     return Boolean(models.length || tools.length);
   }
-  private async state(tx: Tx, row: Run, state: string, kind: string, stepId?: string, code?: string,
+  private async state(tx: Tx, row: Run, state: RuntimeState, transition: RuntimeTransition, kind: string, stepId?: string, code?: string,
     audit?: { parseAttemptId: string; responseHash: string; parserVersion: string }): Promise<void> {
+    assertRuntimeTransition(this.asState(row.state), state, transition);
     await tx.update(runs).set({ state, cursor: row.cursor + 1, updatedAt: new Date() })
       .where(and(eq(runs.owner, row.owner), eq(runs.id, row.id)));
     await tx.insert(events).values({ owner: row.owner, runId: row.id, stepId, kind, code, ...audit });
@@ -101,10 +106,16 @@ export class RuntimeJournalService {
     return this.db.transaction(async tx => {
       const row = await this.locked(tx, owner, id);
       if (row.cancelRequested || !['queued', 'running', 'result_received', 'failed'].includes(row.state) || row.leaseUntil && row.leaseUntil > new Date()) return null;
-      if (await this.hasPending(tx, owner, id)) { await this.state(tx, row, 'provider_unknown', 'lease_expired_after_dispatch'); return null; }
+      if (await this.hasPending(tx, owner, id)) {
+        await this.state(tx, row, 'provider_unknown', { event: 'provider_unknown' }, 'lease_expired_after_dispatch');
+        return null;
+      }
       const token = randomUUID();
-      await tx.update(runs).set({ leaseToken: token, leaseUntil: new Date(Date.now() + 60_000),
-        state: row.state === 'queued' ? 'running' : row.state }).where(and(eq(runs.owner, owner), eq(runs.id, id)));
+      const current = this.asState(row.state);
+      const next: RuntimeState = current === 'queued' ? 'running' : current;
+      if (current !== next) assertRuntimeTransition(current, next, { event: 'start' });
+      await tx.update(runs).set({ leaseToken: token, leaseUntil: new Date(Date.now() + 60_000), state: next })
+        .where(and(eq(runs.owner, owner), eq(runs.id, id)));
       return { token };
     });
   }
@@ -126,14 +137,14 @@ export class RuntimeJournalService {
         return { step: prior, fresh: false };
       }
       const previous = await tx.select().from(steps).where(and(eq(steps.owner, owner), eq(steps.runId, id))).orderBy(asc(steps.stepIndex));
-      if (input.index !== previous.length || previous.length && previous.at(-1)?.state !== 'parsed') {
+      if (input.index !== previous.length || previous.length && !['parsed', 'parse_repaired'].includes(previous.at(-1)?.state ?? '')) {
         throw new ConflictException('RUNTIME_STEP_ORDER_OR_IN_FLIGHT');
       }
       const dispatchKey = `${id}:model:${input.index}`;
       const budget = await beforeDispatch?.(tx, { dispatchKey, requestHash });
       const [step] = await tx.insert(steps).values({ id: randomUUID(), owner, runId: id, stepIndex: input.index,
         dispatchKey, requestHash, requestEnc, model: input.model, budgetId: budget?.budgetId }).returning();
-      await this.state(tx, row, 'running', 'dispatch_intent', step.id);
+      await this.state(tx, row, 'running', { event: 'start' }, 'dispatch_intent', step.id);
       return { step, fresh: true };
     });
   }
@@ -151,8 +162,19 @@ export class RuntimeJournalService {
       await tx.update(steps).set({ responseEnc, responseHash, state: 'result_received', usage: metadata?.usage ?? null,
         providerRequestId: typeof metadata?.providerRequestId === 'string' ? metadata.providerRequestId : null })
         .where(and(eq(steps.owner, owner), eq(steps.id, stepId)));
-      const next = ['cancelled', 'settled_unknown', 'accepted'].includes(row.state) ? row.state : row.cancelRequested ? 'cancelled' : 'result_received';
-      await this.state(tx, row, next, 'result_received', stepId);
+      const current = this.asState(row.state);
+      if (['cancelled', 'settled_unknown', 'accepted'].includes(current)) {
+        await this.state(tx, row, current, { event: 'billing_correction' }, 'result_received', stepId);
+        return;
+      }
+      if (row.cancelRequested) {
+        const transition: RuntimeTransition = ['provider_unknown', 'cancelling', 'running'].includes(current)
+          ? { event: 'cancel_confirmed', providerTerminationConfirmed: true }
+          : { event: 'cancel' };
+        await this.state(tx, row, 'cancelled', transition, 'result_received', stepId);
+        return;
+      }
+      await this.state(tx, row, 'result_received', { event: 'provider_result' }, 'result_received', stepId);
     });
   }
   async response(owner: string, id: string, stepId: string): Promise<unknown> {
@@ -161,8 +183,14 @@ export class RuntimeJournalService {
     if (!step?.responseEnc) throw new NotFoundException('RUNTIME_RESPONSE_NOT_FOUND');
     return this.open(step.responseEnc);
   }
+  async stepEventCode(owner: string, id: string, stepId: string, kind: string): Promise<string | null> {
+    const [event] = await this.db.select({ code: events.code }).from(events)
+      .where(and(eq(events.owner, owner), eq(events.runId, id), eq(events.stepId, stepId), eq(events.kind, kind)))
+      .orderBy(desc(events.createdAt)).limit(1);
+    return event?.code ?? null;
+  }
   async recordParse(owner: string, id: string, stepId: string, valid: boolean, code: string | null,
-    options: { leaseToken: string; expectedCursor?: number; parserVersion?: string }): Promise<void> {
+    options: { leaseToken: string; expectedCursor?: number; parserVersion?: string; repairScheduled?: boolean }): Promise<void> {
     await this.db.transaction(async tx => {
       const row = await this.locked(tx, owner, id);
       this.assertLease(row, options.leaseToken);
@@ -172,9 +200,21 @@ export class RuntimeJournalService {
       if (target.at(-1)?.id !== stepId) throw new ConflictException('RUNTIME_REPARSE_TARGET_CONFLICT');
       const [step] = await tx.select().from(steps).where(and(eq(steps.owner, owner), eq(steps.runId, id), eq(steps.id, stepId)));
       if (!step?.responseEnc) throw new Error('RUNTIME_RESPONSE_REQUIRED');
+      const parseAttemptId = randomUUID();
+      if (!valid && options.repairScheduled) {
+        await tx.update(steps).set({ state: 'parse_repaired' }).where(and(eq(steps.owner, owner), eq(steps.id, stepId)));
+        await this.state(tx, row, 'result_received', {
+          event: 'reparse', hasStoredResponse: true, parseAttemptId,
+        }, 'parse_failed', stepId, code ?? undefined, {
+          parseAttemptId, responseHash: step.responseHash!, parserVersion: options.parserVersion ?? 'controlled-v1',
+        });
+        return;
+      }
       await tx.update(steps).set({ state: valid ? 'parsed' : 'parse_failed' }).where(and(eq(steps.owner, owner), eq(steps.id, stepId)));
-      await this.state(tx, row, valid ? 'result_received' : 'failed', valid ? 'parse_accepted' : 'parse_failed', stepId, code ?? undefined,
-        { parseAttemptId: randomUUID(), responseHash: step.responseHash!, parserVersion: options.parserVersion ?? 'controlled-v1' });
+      await this.state(tx, row, valid ? 'result_received' : 'failed', valid
+        ? { event: 'reparse', hasStoredResponse: true, parseAttemptId }
+        : { event: 'parse_failed' }, valid ? 'parse_accepted' : 'parse_failed', stepId, code ?? undefined,
+        { parseAttemptId, responseHash: step.responseHash!, parserVersion: options.parserVersion ?? 'controlled-v1' });
     });
   }
   async accept(owner: string, id: string, token: string): Promise<void> {
@@ -182,8 +222,10 @@ export class RuntimeJournalService {
       const row = await this.locked(tx, owner, id); this.assertLease(row, token);
       if (row.cancelRequested || row.state !== 'result_received') throw new ConflictException('RUNTIME_STATE_BLOCKS_ACCEPT');
       const target = await tx.select().from(steps).where(and(eq(steps.owner, owner), eq(steps.runId, id))).orderBy(asc(steps.stepIndex));
-      if (!target.length || target.some(step => step.state !== 'parsed')) throw new ConflictException('RUNTIME_VALIDATION_REQUIRED');
-      await this.state(tx, row, 'accepted', 'accepted');
+      if (!target.length
+        || target.slice(0, -1).some(step => !['parsed', 'parse_repaired'].includes(step.state))
+        || target.at(-1)?.state !== 'parsed') throw new ConflictException('RUNTIME_VALIDATION_REQUIRED');
+      await this.state(tx, row, 'accepted', { event: 'accept' }, 'accepted');
     });
   }
   async cancel(owner: string, id: string): Promise<void> {
@@ -191,7 +233,9 @@ export class RuntimeJournalService {
       const row = await this.locked(tx, owner, id);
       if (['accepted', 'cancelled', 'settled_unknown'].includes(row.state)) return;
       await tx.update(runs).set({ cancelRequested: true }).where(and(eq(runs.owner, owner), eq(runs.id, id)));
-      await this.state(tx, row, await this.hasPending(tx, owner, id) ? 'provider_unknown' : 'cancelled', 'cancel_requested');
+      const pending = row.state === 'provider_unknown' || await this.hasPending(tx, owner, id);
+      await this.state(tx, row, pending ? 'provider_unknown' : 'cancelled',
+        { event: pending ? 'provider_unknown' : 'cancel' }, 'cancel_requested');
     });
   }
   async recover(owner: string, id: string): Promise<string> {
@@ -200,22 +244,23 @@ export class RuntimeJournalService {
   async recoverInTransaction(tx: Tx, owner: string, id: string): Promise<{ state: string; cursor: number }> {
     const row = await this.locked(tx, owner, id);
     if (row.state !== 'running' || row.leaseUntil && row.leaseUntil > new Date()) return { state: row.state, cursor: row.cursor };
-    const next = await this.hasPending(tx, owner, id) ? 'provider_unknown' : 'queued';
-    await this.state(tx, row, next, 'recovered');
+    const pending = await this.hasPending(tx, owner, id);
+    const next: RuntimeState = pending ? 'provider_unknown' : 'queued';
+    await this.state(tx, row, next, { event: pending ? 'provider_unknown' : 'expire' }, 'recovered');
     return { state: next, cursor: row.cursor + 1 };
   }
   async settleUnknown(owner: string, id: string): Promise<void> {
     await this.db.transaction(async tx => {
       const row = await this.locked(tx, owner, id);
       if (row.state !== 'provider_unknown') throw new ConflictException('RUNTIME_STATE_BLOCKS_SETTLEMENT');
-      await this.state(tx, row, 'settled_unknown', 'closed_with_unknown_provider_cost');
+      await this.state(tx, row, 'settled_unknown', { event: 'close_unknown' }, 'closed_with_unknown_provider_cost');
     });
   }
   async parkApproval(owner: string, id: string, token: string): Promise<void> {
     await this.db.transaction(async tx => {
       const row = await this.locked(tx, owner, id); this.assertLease(row, token);
       if (row.cancelRequested || !['running', 'result_received'].includes(row.state)) throw new ConflictException('RUNTIME_STATE_BLOCKS_APPROVAL');
-      await this.state(tx, row, 'waiting_approval', 'waiting_approval');
+      await this.state(tx, row, 'waiting_approval', { event: 'wait_approval' }, 'waiting_approval');
     });
   }
   async resumeApproval(owner: string, id: string, authorize: (tx: Tx) => Promise<void>): Promise<void> {
@@ -225,7 +270,7 @@ export class RuntimeJournalService {
       if (row.leaseUntil && row.leaseUntil > new Date()) throw new ConflictException('RUNTIME_APPROVAL_WORKER_ACTIVE');
       if (typeof authorize !== 'function') throw new ConflictException('RUNTIME_APPROVAL_RECEIPT_REQUIRED');
       await authorize(tx);
-      await this.state(tx, row, 'running', 'approval_resumed');
+      await this.state(tx, row, 'running', { event: 'resume' }, 'approval_resumed');
       await tx.update(runs).set({ leaseToken: null, leaseUntil: null }).where(and(eq(runs.owner, owner), eq(runs.id, id)));
     });
   }
@@ -238,21 +283,23 @@ export class RuntimeJournalService {
     if (row.leaseUntil && row.leaseUntil > new Date()) throw new ConflictException('RUNTIME_WORKER_ACTIVE');
     if (input.action === 'close_unknown') {
       if (row.state !== 'provider_unknown') throw new ConflictException('RUNTIME_STATE_BLOCKS_SETTLEMENT');
-      await this.state(tx, row, 'settled_unknown', 'closed_with_unknown_provider_cost');
+      await this.state(tx, row, 'settled_unknown', { event: 'close_unknown' }, 'closed_with_unknown_provider_cost');
       return;
     }
     if (row.cancelRequested) throw new ConflictException('RUNTIME_CANCELLED');
     if (input.action === 'resume_approval') {
       if (row.state !== 'waiting_approval') throw new ConflictException('RUNTIME_STATE_BLOCKS_APPROVAL');
       await authorize(tx);
-      await this.state(tx, row, 'running', 'approval_resumed');
+      await this.state(tx, row, 'running', { event: 'resume' }, 'approval_resumed');
     } else {
       const target = await tx.select().from(steps).where(and(eq(steps.owner, owner), eq(steps.runId, id))).orderBy(asc(steps.stepIndex));
       const last = target.at(-1);
       if (row.state !== 'failed' || !last?.responseEnc || last.state !== 'parse_failed' || input.stepId && last.id !== input.stepId) {
         throw new ConflictException('RUNTIME_REPARSE_TARGET_CONFLICT');
       }
-      await this.state(tx, row, 'failed', 'saved_response_reparse_requested', last.id);
+      await this.state(tx, row, 'failed', {
+        event: 'reparse', hasStoredResponse: true, parseAttemptId: randomUUID(),
+      }, 'saved_response_reparse_requested', last.id);
     }
     await tx.update(runs).set({ leaseToken: null, leaseUntil: null }).where(and(eq(runs.owner, owner), eq(runs.id, id)));
   }
@@ -267,14 +314,29 @@ export class RuntimeJournalService {
     await this.db.transaction(async tx => {
       const row = await this.locked(tx, owner, id); this.assertLease(row, token);
       if (['cancelled', 'accepted', 'settled_unknown'].includes(row.state)) return;
-      await this.state(tx, row, 'provider_unknown', 'dispatch_unknown', undefined, code);
+      await this.state(tx, row, 'provider_unknown', { event: 'provider_unknown' }, 'dispatch_unknown', undefined, code);
+    });
+  }
+  async failStep(owner: string, id: string, stepId: string, token: string, code: string): Promise<void> {
+    await this.db.transaction(async tx => {
+      const row = await this.locked(tx, owner, id); this.assertLease(row, token);
+      if (['cancelled', 'accepted', 'settled_unknown', 'provider_unknown'].includes(row.state)) return;
+      await tx.update(steps).set({
+        state: 'failed',
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      }).where(and(eq(steps.owner, owner), eq(steps.runId, id), eq(steps.id, stepId), isNull(steps.responseEnc)));
+      const pending = await this.hasPending(tx, owner, id);
+      await this.state(tx, row, pending ? 'provider_unknown' : 'failed',
+        { event: pending ? 'provider_unknown' : 'fail' }, 'run_failed', stepId, code);
     });
   }
   async fail(owner: string, id: string, token: string, code: string): Promise<void> {
     await this.db.transaction(async tx => {
       const row = await this.locked(tx, owner, id); this.assertLease(row, token);
-      if (['cancelled', 'accepted', 'settled_unknown'].includes(row.state)) return;
-      await this.state(tx, row, await this.hasPending(tx, owner, id) ? 'provider_unknown' : 'failed', 'run_failed', undefined, code);
+      if (['cancelled', 'accepted', 'settled_unknown', 'provider_unknown'].includes(row.state)) return;
+      const pending = await this.hasPending(tx, owner, id);
+      await this.state(tx, row, pending ? 'provider_unknown' : 'failed',
+        { event: pending ? 'provider_unknown' : 'fail' }, 'run_failed', undefined, code);
     });
   }
 }

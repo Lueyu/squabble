@@ -14,8 +14,38 @@ export interface ModelStepRequest {
   catalog: AgentToolCatalogSnapshot;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  /** Optional step-level tool selection control (e.g. 'none' on forced final convergence step). */
+  toolChoice?: 'auto' | 'none';
   /** Only an explicitly configured connection capability may select this protocol. */
   jsonActionMode?: boolean;
+}
+export type ModelStepTransportErrorKind =
+  | 'pre_execution_rejected'
+  | 'rate_limited'
+  | 'upstream_unavailable'
+  | 'transport_unknown';
+
+export class ModelStepTransportError extends Error {
+  readonly kind: ModelStepTransportErrorKind;
+  readonly httpStatus?: number;
+  readonly code: string;
+  readonly retryAfterMs?: number;
+
+  constructor(init: {
+    kind: ModelStepTransportErrorKind;
+    code: string;
+    httpStatus?: number;
+    retryAfterMs?: number;
+    message?: string;
+    cause?: unknown;
+  }) {
+    super(init.message ?? init.code, init.cause !== undefined ? { cause: init.cause } : undefined);
+    this.name = 'ModelStepTransportError';
+    this.kind = init.kind;
+    this.code = init.code;
+    this.httpStatus = init.httpStatus;
+    this.retryAfterMs = init.retryAfterMs;
+  }
 }
 export interface ModelStepUsage {
   inputTokens: number | null;

@@ -71,6 +71,11 @@ export class RuntimeDispatchService {
     return { budgetId: reservation.id };
   }
   async settle(owner: string, budgetId: string, usage: { inputTokens: number | null; outputTokens: number | null; totalTokens?: number | null } | null, failed = false): Promise<void> {
+    if (failed && usage && usage.inputTokens === 0 && usage.outputTokens === 0
+      && (usage.totalTokens === undefined || usage.totalTokens === null || usage.totalTokens === 0)) {
+      await this.budgets.settle(owner, budgetId, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }, true);
+      return;
+    }
     const known = usage && usage.inputTokens !== null && Number.isSafeInteger(usage.inputTokens) && usage.inputTokens > 0
       && usage.outputTokens !== null && Number.isSafeInteger(usage.outputTokens) && usage.outputTokens >= 0
       && (usage.totalTokens === null || usage.totalTokens === undefined

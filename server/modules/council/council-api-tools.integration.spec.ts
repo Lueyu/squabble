@@ -117,9 +117,10 @@ test('production SDK/tool/journal roundtrip binds own evidence before parse, rej
     citeForeign = true;
     const second = await run(1);
     await assert.rejects(second.execute(), /RESEARCH_RUNTIME_FAILED/);
-    assert.equal(sends, 4); assert.equal(quoteReads, 2);
+    assert.equal(sends, 5, 'member two spends 1 tool step + 1 final step + at most 1 bounded in-budget final repair step');
+    assert.equal(quoteReads, 2);
     await assert.rejects(second.execute(), /RESEARCH_RUNTIME_FAILED/);
-    assert.equal(sends, 4, 'failed final parsing never invokes paid repair');
+    assert.equal(sends, 5, 'exhausted final parsing never invokes another model request on replay');
     const [saved] = await db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner), eq(councilSessions.id, session.id)));
     assert.equal(saved.checkpoint?.simple?.privateEvidence?.two?.length, 1);
   } finally { await client.end(); await admin.unsafe(`drop schema ${namespace} cascade`); await admin.end(); }

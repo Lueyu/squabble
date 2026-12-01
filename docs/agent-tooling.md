@@ -59,28 +59,49 @@ Provider setup and paid calls are separate from opening settings or reading a ru
 
 ## Research, approval and unknown outcomes
 
-The model receives a frozen catalog and complete owner context. Each model step
-is one HTTP request with retries disabled. The runtime persists dispatch identity
-and budget reservation before sending, stores the response before parsing, and
-records tool invocations separately. Reads may run two at a time, at most one per
-connection. In a mixed batch, reads finish first and writes wait for approval.
+The model receives a frozen catalog and complete owner context. SDK retries remain
+disabled (`maxRetries: 0`); only explicit pre-execution gateway HTTP statuses
+(`429`, `502`, `503`, `504`) may perform up to two bounded jittered retries
+(honoring `Retry-After` up to `3000ms`) within the step. Deterministic
+pre-execution HTTP rejections (`400`, `401`, `403`, `404` or exhausted gateway
+statuses) release the step's token reservation to `0` and mark the run `failed`
+(`MODEL_BAD_REQUEST`, `MODEL_AUTH_FAILED`, `MODEL_RATE_LIMITED` or
+`MODEL_UPSTREAM_UNAVAILABLE`). Post-send timeouts or socket drops remain
+`provider_unknown` with full reservations retained. Every state mutation in
+`RuntimeJournalService` enforces `assertRuntimeTransition`, and tool batches use
+`planToolBatch` so reads run two at a time (at most one per connection) before
+writes park for approval. When message history exceeds the byte budget
+(`48KB` default), earlier-turn `role: 'tool'` outputs are deterministically
+compacted before `beginStep` (`requestHash` invariant across replay) while
+preserving frozen holdings/cash, the latest tool round, citations
+(`evidenceId`/`versionId`/`datasetVersionId`), provenance and a 1,200-character
+summary. On the final allowed step (`maxSteps >= 2`), `toolChoice: 'none'` forces
+structured convergence with unresolved items recorded in `gaps`.
 
 The application implements approvals before dispatch; SDK tool approval is not
 used. A preview includes the exact target/account, arguments, attachments,
 source and catalog revisions, cost facts and expiry. Editing creates a new preview
 revision/hash and invalidates old confirmation; it does not rerun a model step.
-Confirming saves permission for that action. The original research recovery entry
-resumes the run and rechecks permission immediately before external dispatch.
-Report adoption, strategy application and financial fills retain their own gates.
+Confirming saves permission for that action. Explicitly rejecting a write preview
+(`rejected`, distinct from `redacted` revoked-source previews which still block
+execution) allows `resume_approval` to resume without any external call and feeds
+`USER_REJECTED_ACTION` back to the model so it can adjust its conclusion.
+Read/compute tool timeouts and execution errors persist an encrypted
+`AgentToolErrorResult` (`state: 'result_received'`) for self-healing, whereas
+`external_write` dispatch errors remain `provider_unknown` (at-most-once) and
+lease/scope/egress fences abort immediately. Report adoption, strategy application
+and financial fills retain their own gates.
 
 Cancel prevents new calls and publication; it cannot prove an upstream paid
 request stopped. A missing response becomes `provider_unknown`. Status/recovery
 checks never replay it. When the provider cannot establish its outcome, explicitly
 close it as `settled_unknown`; possible charges and old reservations remain.
 A new request needs a new identity and an explicit user choice after the duplicate
-risk is visible. Saved malformed final responses may be reparsed locally under
-the original context/evidence/hash fence, with no hidden model repair request.
-Zero usage placeholders and missing costs remain unknown.
+risk is visible. Tool-argument schema errors return field-level Zod diagnostics,
+and invalid final output may spend at most one bounded in-budget repair step when
+steps remain before halting `failed` (preserving zero-cost local `reparse` under
+the original context/evidence/hash fence). Zero usage placeholders and missing
+costs remain unknown.
 
 `ResearchToolActivity` displays actual runtime events, approvals and recovery
 state. Sealed research evidence stays private to its original member until the
@@ -213,8 +234,10 @@ quality claim or silently enable a provider to make a demonstration work.
 受限单步运行器（`ResearchRuntimeService`）托管预算、回执与恢复（见 [ADR 0001](adr/0001-custom-durable-tool-loop.md)）。
 
 外部写入先展示可编辑预览；修改使旧确认失效，不重跑研究。确认仅授权该次外部操作，
-不代表采纳报告、启用投资策略或生成成交。取消后不再发布结果；供应商状态未知时保留
-可能费用，核验与关闭不会自动重发。资料停用、删除和外发权限收紧会阻止后续使用。
+显式拒绝（与资料撤销导致的脱敏阻断严格区分）允许恢复运行并将拒绝原因回灌模型收敛结论，
+不代表采纳报告、启用投资策略或生成成交。只读/计算工具超时或错误持久化为结构化错误供模型自愈，
+外部写工具不确定结果与网络断连仍锁定 `provider_unknown` 并保留可能费用，核验与关闭不会自动重发；
+确定性网关前置拒绝（如 400/401/429 退避耗尽）按零用量释放预留并标记失败。资料停用、删除和外发权限收紧会阻止后续使用。
 
 资料、版本、原件和产物在部署服务器保存，默认计算使用必备本地容器，搜索和应用连接
 可按需连接云服务。组件未准备显示具体原因。部署时共同备份数据库、加密密钥、内部

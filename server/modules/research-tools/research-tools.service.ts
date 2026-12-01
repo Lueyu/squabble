@@ -431,7 +431,7 @@ export class ResearchToolsService {
   runtimeEnvelope(result: ResearchToolResult, invocationId: string): AgentToolResultEnvelope {
     const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
     const data = object(result.data), dataset = object(data.dataset), timing = object(object(data.data).timing);
-    if (data.state === 'provider_unknown' || result.errorCode === 'RESEARCH_TIMEOUT') throw new Error('RUNTIME_TOOL_PROVIDER_UNKNOWN');
+    if (data.state === 'provider_unknown') throw new Error('RUNTIME_TOOL_PROVIDER_UNKNOWN');
     const businessTime = timing.dataAsOf ?? data.dataAsOf ?? null;
     const envelope = toAgentToolEnvelope(result, { invocationId, observedAt: result.asOf,
       completedAt: new Date().toISOString(), dataAsOf: typeof businessTime === 'string' ? businessTime : null });

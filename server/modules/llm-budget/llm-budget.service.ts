@@ -191,6 +191,17 @@ export class LlmBudgetService {
         inputTokens: row.inputTokens, outputTokens: row.outputTokens, chargedTokens: row.chargedTokens,
         known: row.status === 'completed',
       };
+      const usageRecord = usage && typeof usage === 'object' ? usage as Record<string, unknown> : null;
+      const confirmedPreExecutionZero = failed && Boolean(usageRecord
+        && usageRecord.prompt_tokens === 0 && usageRecord.completion_tokens === 0
+        && (usageRecord.total_tokens === undefined || usageRecord.total_tokens === 0));
+      if (confirmedPreExecutionZero) {
+        const released: SettledTokenUsage = { inputTokens: 0, outputTokens: 0, chargedTokens: 0, known: true };
+        await tx.update(llmBudgetUsage).set({
+          inputTokens: 0, outputTokens: 0, chargedTokens: 0, status: 'completed', settledAt: new Date(),
+        }).where(and(eq(llmBudgetUsage.owner, userId), eq(llmBudgetUsage.id, id)));
+        return released;
+      }
       const result = settleTokenUsage(row, failed ? undefined : usage);
       await tx.update(llmBudgetUsage).set({
         inputTokens: result.inputTokens, outputTokens: result.outputTokens, chargedTokens: result.chargedTokens,

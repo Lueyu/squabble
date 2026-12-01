@@ -104,14 +104,32 @@ export interface AgentToolResultEnvelope extends ResearchToolResult {
   coverage: AgentResultCoverage;
 }
 
+export type AgentToolErrorCode =
+  | 'INVALID_JSON_ACTION'
+  | 'INVALID_ACTION_SCHEMA'
+  | 'UNKNOWN_TOOL'
+  | 'INVALID_TOOL_ARGUMENTS'
+  | 'DUPLICATE_TOOL_CALL'
+  | 'TOOL_CALL_LIMIT'
+  | 'TOOL_TIMEOUT'
+  | 'TOOL_UNAVAILABLE'
+  | 'TOOL_EXECUTION_FAILED'
+  | 'USER_REJECTED_ACTION';
+
+export interface AgentToolValidationIssue {
+  path: string;
+  message: string;
+}
+
 export interface AgentToolErrorResult {
   toolCallId: string;
   toolId: string | null;
   status: 'failed';
   error: {
-    code: 'INVALID_JSON_ACTION' | 'INVALID_ACTION_SCHEMA' | 'UNKNOWN_TOOL'
-      | 'INVALID_TOOL_ARGUMENTS' | 'DUPLICATE_TOOL_CALL' | 'TOOL_CALL_LIMIT';
+    code: AgentToolErrorCode;
     message: string;
-    retryable: false;
+    retryable: boolean;
+    hint?: string;
+    issues?: AgentToolValidationIssue[];
   };
 }

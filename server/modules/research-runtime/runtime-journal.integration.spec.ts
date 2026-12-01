@@ -115,3 +115,19 @@ test('new runs require controlled driver while historical deep_agents rows read 
   const restored = await journal.read(request.identity.owner, created.id);
   assert.equal(restored.driver, 'controlled');
 }));
+
+test('journal enforces assertRuntimeTransition across production mutations and rejects illegal state jumps', async () => fixture(async (journal, client) => {
+  const request = input(), run = await journal.create(request), owner = request.identity.owner;
+  const lease = (await journal.claim(owner, run.id))!;
+  const { step } = await journal.beginStep(owner, run.id, lease.token, { index: 0, request: {}, model: 'fake' });
+  await journal.receive(owner, run.id, step.id, { text: 'ok' });
+  await journal.recordParse(owner, run.id, step.id, true, null, { leaseToken: lease.token });
+  // Simulate illegal state jump attempt: force state to 'queued' with active lease and attempt accept/parkApproval
+  await client`update agent_runtime_runs set state='queued' where id=${run.id}`;
+  await assert.rejects(journal.accept(owner, run.id, lease.token), /RUNTIME_STATE_BLOCKS_ACCEPT|RUNTIME_TRANSITION/);
+  await assert.rejects(journal.settleUnknown(owner, run.id), /RUNTIME_STATE_BLOCKS_SETTLEMENT|RUNTIME_TRANSITION/);
+  // Force state to 'provider_unknown' without pending rows and verify fail() cannot downgrade unknown to failed
+  await client`update agent_runtime_runs set state='provider_unknown' where id=${run.id}`;
+  await journal.fail(owner, run.id, lease.token, 'MUST_NOT_DOWNGRADE');
+  assert.equal((await journal.read(owner, run.id)).state, 'provider_unknown');
+}));
