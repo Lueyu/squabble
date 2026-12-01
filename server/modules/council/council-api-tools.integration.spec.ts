@@ -135,10 +135,10 @@ test('execution choice is durable for the exact member turn attempt when capabil
     await admin.unsafe(`create schema ${namespace}`);
     await client.unsafe(readFileSync('scripts/db/01_schema.sql', 'utf8'));
     await client.unsafe(readFileSync('scripts/db/53_agent_tool_runtime.sql', 'utf8'));
-    let enabled = true, driver: 'controlled' | 'deep_agents' = 'controlled';
+    let enabled = true;
     const service = new CouncilToolRuntimeService(drizzle(client), { resolve: async () => ({
       model: 'fake', connectionId: '', connectionConfigHash: 'a'.repeat(64) }) } as never,
-    { enabled: async () => enabled, driver: async () => driver } as never, new RuntimeJournalService(drizzle(client), 'test-encryption-key-2026'),
+    { enabled: async () => enabled } as never, new RuntimeJournalService(drizzle(client), 'test-encryption-key-2026'),
     {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
     const row = { id: randomUUID(), revision: 1, checkpoint: { toolRuntimeVersion: 1, cycleId: randomUUID(), nextTurn: 0 } };
     const member = { id: 'one', model: 'fast', instructions: '', name: 'One', role: 'researcher' };
@@ -149,13 +149,8 @@ test('execution choice is durable for the exact member turn attempt when capabil
     enabled = true;
     assert.equal(await service.eligible('owner', { ...row, checkpoint: { ...row.checkpoint, nextTurn: 1 } } as never, member as never), false, 'legacy choice is frozen too');
     assert.equal(await service.eligible('owner', { ...row, checkpoint: { ...row.checkpoint, toolRuntimeVersion: undefined } } as never, member as never), false);
-    driver = 'deep_agents';
-    const deepRow = { ...row, checkpoint: { ...row.checkpoint, nextTurn: 2 } };
-    assert.equal(await service.eligible('owner', deepRow as never, member as never), true);
-    driver = 'controlled';
-    assert.equal(await service.eligible('owner', deepRow as never, member as never), true);
-    const routes = await client`select route from agent_runtime_execution_routes where identity->>'turn'='2'`;
-    assert.equal(routes[0].route, 'deep_agents', 'changing the preference cannot reroute a saved turn');
+    const routes = await client`select route from agent_runtime_execution_routes where identity->>'turn'='0'`;
+    assert.equal(routes[0].route, 'controlled');
   } finally { await client.end(); await admin.unsafe(`drop schema ${namespace} cascade`); await admin.end(); }
 });
 

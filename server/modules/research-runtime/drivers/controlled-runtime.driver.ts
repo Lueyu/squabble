@@ -7,7 +7,7 @@ import { RuntimeJournalService } from '../runtime-journal.service';
 import { RuntimeInvocationsService } from '../runtime-invocations.service';
 import type { RuntimeDriver } from './runtime-driver.interface';
 
-/** The default loop is exposed through the same explicit per-run driver contract. */
+/** Sole durable runtime driver wrapping `ResearchRuntimeService`; historical `deep_agents` rows fall back via journal reads. */
 @Injectable()
 export class ControlledRuntimeDriver implements RuntimeDriver {
   readonly id = 'controlled' as const;

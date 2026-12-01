@@ -9,16 +9,14 @@ import { RuntimeReadController } from './runtime-read.controller';
 import { RuntimeRecoveryService } from './runtime-recovery.service';
 import { ModelCapabilityController } from './model-capability.controller';
 import { ModelCapabilityService } from './model-capability.service';
-import { DeepAgentsDriver } from './drivers/deep-agents.driver';
-import { DeepAgentCheckpointsService } from './drivers/deep-agent-checkpoints.service';
 import { ControlledRuntimeDriver } from './drivers/controlled-runtime.driver';
 
 @Module({
   controllers: [RuntimeReadController, ModelCapabilityController],
   providers: [AiSdkModelAdapter, ModelStepService, RuntimeJournalService, RuntimeDispatchService,
-    RuntimeInvocationsService, ResearchRuntimeService, RuntimeRecoveryService, ModelCapabilityService, DeepAgentsDriver, DeepAgentCheckpointsService,
+    RuntimeInvocationsService, ResearchRuntimeService, RuntimeRecoveryService, ModelCapabilityService,
     ControlledRuntimeDriver],
   exports: [ModelStepService, RuntimeJournalService, RuntimeDispatchService, RuntimeInvocationsService,
-    ResearchRuntimeService, RuntimeRecoveryService, ModelCapabilityService, DeepAgentsDriver, DeepAgentCheckpointsService, ControlledRuntimeDriver],
+    ResearchRuntimeService, RuntimeRecoveryService, ModelCapabilityService, ControlledRuntimeDriver],
 })
 export class ResearchRuntimeModule {}

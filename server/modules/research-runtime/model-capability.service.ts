@@ -28,21 +28,6 @@ export class ModelCapabilityService {
   async list(owner: string) {
     return this.db.execute(sql`select connection_id,model,supported,enabled,run_id,verified_at from agent_model_capabilities where owner=${owner} order by verified_at desc`);
   }
-  async driver(owner: string, connectionId = ''): Promise<'controlled' | 'deep_agents'> {
-    const rows = await this.db.execute(sql`select driver from agent_runtime_driver_preferences where owner=${owner} and connection_id=${connectionId}`);
-    return rows[0]?.driver === 'deep_agents' ? 'deep_agents' : 'controlled';
-  }
-  async drivers(owner: string) {
-    return this.db.execute(sql`select connection_id,driver from agent_runtime_driver_preferences where owner=${owner}`);
-  }
-  async setDriver(owner: string, raw: unknown): Promise<void> {
-    const parsed = z.strictObject({ connectionId: z.union([z.uuid(), z.literal('')]), driver: z.enum(['controlled','deep_agents']) }).safeParse(raw);
-    if (!parsed.success) throw new BadRequestException('RUNTIME_DRIVER_INVALID');
-    await this.model.resolve(owner, parsed.data.connectionId || undefined, 'fast');
-    await this.db.execute(sql`insert into agent_runtime_driver_preferences(owner,connection_id,driver)
-      values(${owner},${parsed.data.connectionId},${parsed.data.driver}) on conflict(owner,connection_id)
-      do update set driver=excluded.driver,updated_at=now()`);
-  }
   async probe(owner: string, input: unknown) {
     const validation = probeInput.safeParse(input);
     if (!validation.success) throw new BadRequestException('MODEL_CAPABILITY_PROBE_INVALID');

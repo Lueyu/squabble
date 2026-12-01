@@ -15,8 +15,7 @@ Squabble 的主线是一款智能投资助手：理解持仓，多位研究者�
 [ResearchRuntimeService](../server/modules/research-runtime/research-runtime.service.ts)
 的单步循环和 [RuntimeJournalService](../server/modules/research-runtime/runtime-journal.service.ts)
 的派发、结果回执与恢复。模型适配留在 research-core；AI SDK 只发送一次请求，
-审批、重试决定和工具执行由持久化运行器掌握。Deep Agents 是同一权限/预算边界下的
-[可选只读 driver](../server/modules/research-runtime/drivers/README.md)，不再套一层模型循环。
+审批、重试决定和工具执行由持久化运行器统一掌握（[ControlledRuntimeDriver](../server/modules/research-runtime/drivers/README.md)，设计取舍见 [ADR 0001](adr/0001-custom-durable-tool-loop.md)）。
 
 外接能力从 [ToolConnectionsService](../server/modules/tool-connections/tool-connections.service.ts)
 和 [ToolActionsService](../server/modules/tool-actions/tool-actions.service.ts) 开始：连接目录、

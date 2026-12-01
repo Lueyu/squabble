@@ -12,9 +12,14 @@ type Tx = Parameters<Parameters<PostgresJsDatabase['transaction']>[0]>[0];
 type Run = typeof runs.$inferSelect;
 export interface CreateRuntimeRun {
   identity: RuntimeIdentity;
-  driver: 'controlled' | 'deep_agents'; frozenInput: RuntimeFrozenInputSnapshot; policy: Record<string, unknown>;
+  driver: 'controlled'; frozenInput: RuntimeFrozenInputSnapshot; policy: Record<string, unknown>;
   initialRequest?: unknown;
 }
+const normalizeStoredDriver = (driver: string): 'controlled' => {
+  // Historical migration 53/58 rows may hold 'deep_agents'; fall back to 'controlled' on read.
+  if (driver === 'controlled' || driver === 'deep_agents') return 'controlled';
+  throw new ConflictException('RUNTIME_DRIVER_UNSUPPORTED');
+};
 export const runtimeContentHash = canonicalHash;
 export type RuntimeBeforeDispatch = (tx: Tx, identity: { dispatchKey: string; requestHash: string }) => Promise<{ budgetId: string }>;
 
@@ -57,24 +62,26 @@ export class RuntimeJournalService {
     await tx.insert(events).values({ owner: row.owner, runId: row.id, stepId, kind, code, ...audit });
   }
   async create(input: CreateRuntimeRun): Promise<Run> {
+    if (input.driver !== 'controlled') throw new ConflictException('RUNTIME_DRIVER_UNSUPPORTED');
     assertFrozenInputSnapshot(input.frozenInput); assertRuntimeExecutionPolicy(input.policy);
     const identityHash = runtimeContentHash(input.identity), frozenInputHash = runtimeContentHash(input.frozenInput);
     const initialRequestHash = input.initialRequest ? canonicalHash(input.initialRequest) : null;
     const id = randomUUID(), frozenInputEnc = this.seal(input.frozenInput);
     await this.db.insert(runs).values({ id, owner: input.identity.owner, identityHash, identity: { ...input.identity },
-      driver: input.driver, frozenInputHash, frozenInputEnc, policy: input.policy,
+      driver: 'controlled', frozenInputHash, frozenInputEnc, policy: input.policy,
       initialRequestHash, initialRequestEnc: input.initialRequest ? this.seal(input.initialRequest) : null }).onConflictDoNothing();
     const [row] = await this.db.select().from(runs).where(and(eq(runs.owner, input.identity.owner), eq(runs.identityHash, identityHash)));
-    if (row.frozenInputHash !== frozenInputHash || row.initialRequestHash !== initialRequestHash || row.driver !== input.driver || runtimeContentHash(row.policy) !== runtimeContentHash(input.policy)) {
+    const resolvedDriver = normalizeStoredDriver(row.driver);
+    if (row.frozenInputHash !== frozenInputHash || row.initialRequestHash !== initialRequestHash || resolvedDriver !== input.driver || runtimeContentHash(row.policy) !== runtimeContentHash(input.policy)) {
       throw new ConflictException('RUNTIME_INPUT_CONFLICT');
     }
-    return row;
+    return { ...row, driver: resolvedDriver };
   }
   async read(owner: string, id: string) {
     const [row] = await this.db.select().from(runs).where(and(eq(runs.owner, owner), eq(runs.id, id)));
     if (!row) throw new NotFoundException('RUNTIME_NOT_FOUND');
     const records = await this.db.select().from(steps).where(and(eq(steps.owner, owner), eq(steps.runId, id))).orderBy(asc(steps.stepIndex));
-    return { ...row, frozenInput: this.open(row.frozenInputEnc), initialRequest: row.initialRequestEnc ? this.open(row.initialRequestEnc) : null, steps: records };
+    return { ...row, driver: normalizeStoredDriver(row.driver), frozenInput: this.open(row.frozenInputEnc), initialRequest: row.initialRequestEnc ? this.open(row.initialRequestEnc) : null, steps: records };
   }
   async find(identity: RuntimeIdentity) {
     const [row] = await this.db.select().from(runs).where(and(eq(runs.owner, identity.owner), eq(runs.identityHash, canonicalHash(identity))));

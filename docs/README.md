@@ -39,6 +39,7 @@ is needed for local Docker.
 - [代码阅读指南（中文）](code-reading.zh-CN.md): follow the current journey, module responsibilities, design tradeoffs and future work.
 - [Development](development.md): source setup, current commands and disposable database prerequisites.
 - [Architecture](architecture.md): five maintained flows and current versus retained boundaries.
+- [ADR 0001: 自研单步持久化工具循环](adr/0001-custom-durable-tool-loop.md): why `ResearchRuntimeService` is the sole durable API tool loop and why `DeepAgentsDriver` was retired.
 - [Portfolio workspace design](portfolio-workspace-design.md), [implementation plan](portfolio-workspace-plan.md) and [validation record](portfolio-workspace-validation.md): reviewed screens, account contracts and delivery checks.
 - [Contributing](../CONTRIBUTING.md): PR checks, translations and change review.
 - [Squabble contributor skill](../.agents/skills/squabble-contributor/SKILL.md): targeted source map, tests and maintenance instructions for coding agents.

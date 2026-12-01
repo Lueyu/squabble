@@ -4,12 +4,12 @@
 
 `council-tool-runtime.service.ts` binds the original owner/session/cycle/member/
 turn/attempt to `research-runtime/`. It freezes complete owner facts and exact
-dataset version/content hashes, selected connection/catalog/driver and private
+dataset version/content hashes, selected connection/catalog and private
 evidence. One SDK generation is one durable paid dispatch; tool invocation
 identity and budget reservations are separate. `research-core` owns transport,
-not a second approval or execution loop. Deep Agents is a read-only alternative
-using the same model/permission/receipt ports, with filesystem, child agents,
-automatic summaries and external tracing disabled.
+not a second approval or execution loop, while `ResearchRuntimeService`
+(`ControlledRuntimeDriver`) is the sole durable tool-loop owner (see
+`docs/adr/0001-custom-durable-tool-loop.md`).
 
 Mixed batches finish bounded reads before parking writes. `tool-actions/` keeps
 an expiring exact target/account/arguments/attachments/source/catalog preview;

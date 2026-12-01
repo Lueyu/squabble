@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchModelConnections } from '@/api/model-connections';
 import { disableModelToolCapability, listModelToolCapabilities, probeModelToolCapability, toolRequestError,
-  listResearchRuntimeDrivers, setResearchRuntimeDriver, type ResearchRuntimeDriver, type ModelToolProbeResult } from '@/api/tool-connections';
+  type ModelToolProbeResult } from '@/api/tool-connections';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -15,9 +15,6 @@ export function ModelToolCapabilityCard({ active }: { active: boolean }) {
   const [result, setResult] = useState<ModelToolProbeResult | null>(null);
   const models = useQuery({ queryKey: ['settings', 'model-connections'], queryFn: fetchModelConnections, enabled: active, retry: false });
   const capabilities = useQuery({ queryKey: ['model-tool-capabilities'], queryFn: listModelToolCapabilities, enabled: active, retry: false, refetchOnWindowFocus: false });
-  const drivers = useQuery({ queryKey: ['research-runtime-drivers'], queryFn: listResearchRuntimeDrivers, enabled: active, retry: false });
-  const driver = useMutation({ mutationFn: (value: ResearchRuntimeDriver) => setResearchRuntimeDriver(connection === 'default' ? '' : connection, value),
-    retry: false, onSuccess: async () => { await client.invalidateQueries({ queryKey: ['research-runtime-drivers'] }); } });
   const probe = useMutation({ mutationFn: async () => {
     const connectionId = connection === 'default' ? '' : connection;
     const key = `sq-model-tool-probe:${connectionId}:${tier}`;
@@ -35,7 +32,7 @@ export function ModelToolCapabilityCard({ active }: { active: boolean }) {
       <p className="mt-2 text-sm leading-6 text-muted-foreground">{zh ? '验证最多发起 2 次模型请求并消耗模型预算。验证成功且启用后，新研究才使用多步工具调用；模型配置变化后需重新验证。' : 'Verification makes at most 2 model requests and consumes model budget. Successful verification enables tools for new research. Model configuration changes require verification again.'}</p></div>
     <p className="text-sm"><Link to="/settings/models" className="underline">{zh ? '连接或管理 AI 模型' : 'Connect or manage AI models'}</Link></p>
     <p className="text-sm text-muted-foreground">{zh ? `当前：${connection === 'default' ? '默认模型连接' : models.data?.find(model => model.id === connection)?.name ?? connection} · ${tier === 'fast' ? '快速' : '深入'}` : `Selected: ${connection === 'default' ? 'Default model connection' : models.data?.find(model => model.id === connection)?.name ?? connection} · ${tier}`}</p>
-    <details><summary className="cursor-pointer text-sm">{zh ? '选择其他模型或运行器' : 'Choose another model or runtime'}</summary>
+    <details><summary className="cursor-pointer text-sm">{zh ? '选择其他模型或档位' : 'Choose another model or tier'}</summary>
     <div className="mt-4 grid gap-4 sm:grid-cols-2">
       <div className="space-y-2"><Label htmlFor="model-tool-connection">{zh ? '模型连接' : 'Model connection'}</Label>
         <Select value={connection} onValueChange={value => { setConnection(value); setResult(null); }} disabled={probe.isPending}>
@@ -48,16 +45,6 @@ export function ModelToolCapabilityCard({ active }: { active: boolean }) {
           <SelectTrigger id="model-tool-tier"><SelectValue /></SelectTrigger><SelectContent>
             <SelectItem value="fast">{zh ? '快速' : 'Fast'}</SelectItem><SelectItem value="slow">{zh ? '深入' : 'Slow'}</SelectItem>
           </SelectContent></Select></div>
-    </div>
-    <div className="mt-4 space-y-2"><Label htmlFor="research-runtime-driver">{zh ? '研究运行器' : 'Research runtime'}</Label>
-      <Select value={drivers.data?.find(item => item.connection_id === (connection === 'default' ? '' : connection))?.driver ?? 'controlled'}
-        disabled={probe.isPending || driver.isPending} onValueChange={value => { if (value === 'controlled' || value === 'deep_agents') driver.mutate(value); }}>
-        <SelectTrigger id="research-runtime-driver"><SelectValue /></SelectTrigger><SelectContent>
-          <SelectItem value="controlled">{zh ? '标准运行器' : 'Standard runtime'}</SelectItem>
-          <SelectItem value="deep_agents">Deep Agents {zh ? '只读研究' : 'read-only research'}</SelectItem>
-        </SelectContent></Select>
-      <p className="text-xs text-muted-foreground">{zh ? '仅影响新运行。Deep Agents 当前支持只读研究；需要确认的外部操作请使用标准运行器。' : 'Applies to new runs. Deep Agents currently supports read-only research; use the standard runtime for external actions requiring approval.'}</p>
-      {(driver.isError || drivers.isError) && <p role="alert" className="text-sm text-destructive">{toolRequestError(driver.error ?? drivers.error)}</p>}
     </div>
     </details>
     <div className="flex flex-wrap gap-2"><Button className="max-w-full whitespace-normal" disabled={probe.isPending || disable.isPending} onClick={() => probe.mutate()}>

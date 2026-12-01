@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { ModelMessage } from 'ai';
 import { DRIZZLE_DATABASE, type PostgresJsDatabase } from '../../common/platform';
@@ -21,8 +21,7 @@ import type { ModelStepRequest } from '../research-core/model-step.interface';
 import { ModelStepService } from '../research-core/model-step.service';
 import { LlmBudgetService } from '../llm-budget/llm-budget.service';
 import { ResearchToolsService } from '../research-tools/research-tools.service';
-import { ResearchRuntimeService, type RuntimeExecuteInput, type RuntimeLoopPorts } from '../research-runtime/research-runtime.service';
-import { DeepAgentsDriver } from '../research-runtime/drivers/deep-agents.driver';
+import { ResearchRuntimeService, type RuntimeLoopPorts } from '../research-runtime/research-runtime.service';
 import { RuntimeJournalService } from '../research-runtime/runtime-journal.service';
 import { RuntimeDispatchService } from '../research-runtime/runtime-dispatch.service';
 import { RuntimeInvocationsService } from '../research-runtime/runtime-invocations.service';
@@ -80,8 +79,7 @@ export class CouncilToolRuntimeService {
     private readonly journal: RuntimeJournalService, private readonly dispatch: RuntimeDispatchService,
     private readonly invocations: RuntimeInvocationsService, private readonly tools: ResearchToolsService,
     private readonly connections: ToolConnectionsService, private readonly toolBudgets: ToolBudgetService,
-    private readonly budgets: LlmBudgetService, private readonly actions: ToolActionsService,
-    @Optional() private readonly deepDriver?: DeepAgentsDriver) {}
+    private readonly budgets: LlmBudgetService, private readonly actions: ToolActionsService) {}
 
   async eligible(owner: string, row: Session, member: CouncilMember): Promise<boolean> {
     if (member.executionMode === 'local' || member.executionMode === 'a2a' || row.checkpoint?.toolRuntimeVersion !== 1 || row.checkpoint.workflow) return false;
@@ -90,7 +88,7 @@ export class CouncilToolRuntimeService {
     if (retained.length) return retained[0].route !== 'legacy';
     const enabled = await this.capabilities.enabled(owner, member.connectionId, member.model);
     const config = enabled ? await this.model.resolve(owner, member.connectionId, member.model) : null;
-    const route = enabled ? await this.capabilities.driver?.(owner, member.connectionId ?? '') ?? 'controlled' : 'legacy';
+    const route = enabled ? 'controlled' : 'legacy';
     await this.db.execute(sql`insert into agent_runtime_execution_routes(owner,identity_hash,identity,route,model_config)
       values(${owner},${hash},${JSON.stringify(identity)}::jsonb,${route},${JSON.stringify(config)}::jsonb)
       on conflict(owner,identity_hash) do nothing`);
@@ -211,8 +209,8 @@ export class CouncilToolRuntimeService {
       sourceVersions = retained.policy.sourceVersions as AgentToolScope['sourceVersions'];
       dataClasses = retained.policy.dataClasses as AgentDataClass[];
     } else {
-      const choices = await this.db.execute(sql`select model_config,route from agent_runtime_execution_routes
-        where owner=${owner} and identity_hash=${canonicalHash(identity)} and route in ('controlled','deep_agents')`);
+      const choices = await this.db.execute(sql`select model_config from agent_runtime_execution_routes
+        where owner=${owner} and identity_hash=${canonicalHash(identity)} and route <> 'legacy'`);
       const config = choices[0]?.model_config as Awaited<ReturnType<ModelStepService['resolve']>> | undefined;
       if (!config) throw new Error('RUNTIME_EXECUTION_ROUTE_REQUIRED');
       const budget = await this.budgets.getSettings(owner);
@@ -223,9 +221,7 @@ export class CouncilToolRuntimeService {
         timeoutMs: tool.timeoutMs ?? 60_000, maxOutputBytes: tool.maxOutputBytes ?? 24_000,
         supportsCancellation: ['browser_research', 'read_browser_source', 'run_statistics', 'run_backtest'].includes(tool.name),
         supportsStatusLookup: false, remoteIdempotency: 'unsupported' }));
-      const driver = choices[0].route === 'deep_agents' ? 'deep_agents' : 'controlled';
-      const granted = external.descriptors.filter(tool => dataClasses.every(kind => tool.dataClasses.includes(kind))
-        && (driver !== 'deep_agents' || tool.effect !== 'external_write'));
+      const granted = external.descriptors.filter(tool => dataClasses.every(kind => tool.dataClasses.includes(kind)));
       const permitted = new Set(await this.db.transaction(tx => councilRosterToolIds(tx, row, member, [...builtin, ...granted].map(tool => tool.connectionId === null ? tool.name : tool.id))));
       const catalog = catalogSnapshot([...builtin, ...granted].filter(tool => permitted.has(tool.connectionId === null ? tool.name : tool.id)), external.connectionRevisions);
       request = { ...config, owner, connectionRevision: 1, maxOutputTokens: budget.enabled ? Math.min(1800, budget.maxOutputTokens) : 1800,
@@ -246,7 +242,7 @@ export class CouncilToolRuntimeService {
         }
       }
       frozenInput.payloadHash = canonicalHash(frozenInput.payload);
-      const run = await this.journal.create({ identity, driver, frozenInput, initialRequest: request,
+      const run = await this.journal.create({ identity, driver: 'controlled', frozenInput, initialRequest: request,
         policy: { loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false, sdkToolApproval: false,
           providerExecutedWrites: false, fallback: null, maxSteps: 6, maxTools: 24, memberAttemptId: row.memberAttempt?.id ?? null,
           sourceVersions, dataClasses, publicBrowserStartUrls: frozenPublicBrowserStartUrls(input.evidence) } });
@@ -396,11 +392,8 @@ export class CouncilToolRuntimeService {
     };
     let sources: CouncilEvidence[] = [];
     const runtime = new ResearchRuntimeService(this.journal, this.model, this.invocations, ports);
-    const executeRuntime = (execution: RuntimeExecuteInput) => run.driver === 'deep_agents'
-      ? this.deepDriver ? this.deepDriver.execute(execution, ports) : Promise.reject(new Error('DEEP_AGENT_DRIVER_UNAVAILABLE'))
-      : runtime.execute(execution);
     let result: Awaited<ReturnType<ResearchRuntimeService['execute']>>;
-    try { result = await executeRuntime({ owner, runId: run.id, modelRequest: request, scope,
+    try { result = await runtime.execute({ owner, runId: run.id, modelRequest: request, scope,
       validateFinal: async text => {
         await verify(undefined, true);
         const [current] = await this.db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner), eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));

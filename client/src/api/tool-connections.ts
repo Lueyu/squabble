@@ -75,8 +75,3 @@ export async function probeModelToolCapability(body: { requestKey: string; conne
   return (await http.post<ModelToolProbeResult>('/api/model-tool-capabilities/probe', body)).data;
 }
 export async function disableModelToolCapability(connectionId: string) { return (await http.post('/api/model-tool-capabilities/disable', { connectionId })).data; }
-export type ResearchRuntimeDriver = 'controlled' | 'deep_agents';
-export async function listResearchRuntimeDrivers() { return (await http.get<Array<{ connection_id: string; driver: ResearchRuntimeDriver }>>('/api/model-tool-capabilities/drivers')).data; }
-export async function setResearchRuntimeDriver(connectionId: string, driver: ResearchRuntimeDriver) {
-  return (await http.post('/api/model-tool-capabilities/driver', { connectionId, driver })).data;
-}

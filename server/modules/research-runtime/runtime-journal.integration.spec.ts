@@ -106,3 +106,12 @@ test('one model request is in flight; acceptance requires the latest validated r
   await journal.recordParse(owner, run.id, step.id, true, null, { leaseToken: lease.token });
   await journal.accept(owner, run.id, lease.token);
 }));
+
+test('new runs require controlled driver while historical deep_agents rows read back as controlled', async () => fixture(async (journal, client) => {
+  const request = input();
+  await assert.rejects(journal.create({ ...request, driver: 'deep_agents' as never }), /RUNTIME_DRIVER_UNSUPPORTED/);
+  const created = await journal.create(request);
+  await client`update agent_runtime_runs set driver='deep_agents' where id=${created.id}`;
+  const restored = await journal.read(request.identity.owner, created.id);
+  assert.equal(restored.driver, 'controlled');
+}));

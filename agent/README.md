@@ -1,65 +1,70 @@
-# Stock Agent
+# Squabble Local Companion CLI (`agent/`)
 
-A model-agnostic AI agent service for equity research, used by the Daily Portfolio Analysis terminal. It runs the reasoning side of the workflow — market queries, research, and later portfolio analysis — while the trading webapp ([../](../)) remains the system of record.
+An **optional local companion CLI scaffold (~730 lines of Python)** for local connectivity checks, append-only JSONL checkpoint logging, and authenticated HTTP bridging to the Squabble NestJS webapp ([`../`](../)).
 
-The agent does **not** connect to PostgreSQL. It reads and writes business data only through the webapp's HTTP API, authenticated with an `x-agent-token`; the backend injects the user context and enforces ownership. Keeping the agent outside the database boundary means models, prompts and reasoning logic can be changed — or the agent run on its own — without touching accounts or data.
+> **Scope boundary:** Production-grade controlled tool loops, durable step/invocation state machines, transactional budget reservations, and HITL external-write approvals are **not** implemented here — they live server-side in [`../server/modules/research-runtime/`](../server/modules/research-runtime/) (see [`../docs/adr/0001-custom-durable-tool-loop.md`](../docs/adr/0001-custom-durable-tool-loop.md)). Starting or running the Squabble webapp does not require this directory.
 
-## Capabilities
+The CLI never connects to PostgreSQL directly. Any business read goes through the webapp's HTTP API (`GET /api/quote/batch` or `GET /openapi/agent-gateway/holdings` with `x-agent-token`), keeping the NestJS server as the sole authority for authentication, ownership, and ledgers.
 
-- A Typer CLI: `agent init`, `agent health`, `agent quote`
-- A resilient HTTP client to the webapp (`httpx` + `tenacity`), with a mocked transport in tests
-- A model/provider abstraction (Volcengine Ark / DeepSeek / any OpenAI-compatible endpoint)
-- The runtime, tools and model layers, with structured logging and JSONL checkpoints
+## What is actually implemented here
+
+- **Typer CLI (`agent`)**: `agent init`, `agent health`, `agent quote`, `agent holdings`, and `agent modelping`
+- **Webapp HTTP bridge (`runtime/webapp_client.py`)**: synchronous `httpx` + `tenacity` client with 5xx/transport retry and mockable transport for offline tests
+- **Local JSONL checkpoint helper (`runtime/checkpoint.py`)**: append-only per-run event log and pure replay helper under `agent/data/checkpoints/`
+- **Minimal model connectivity probe (`models/openai_compatible.py`)**: single-turn `ping` over an OpenAI-compatible endpoint (`flash` / `pro` tiers)
 
 ## Quick start
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/) (developed on 3.12).
 
 ```bash
-uv sync                       # create .venv and install dependencies
-cp .env.example .env          # fill in API keys and webapp settings
-uv run agent health           # check the webapp client
-uv run agent quote AAPL       # fetch a real quote through the webapp
-uv run pytest -q              # run the offline test suite (no real network)
+uv sync --project agent                 # create .venv and install dependencies
+cp agent/.env.example agent/.env        # optional: fill in local gateway / model keys
+uv run --project agent agent init       # verify resolved local settings (keys masked)
+uv run --project agent agent health     # probe webapp reachability via /api/quote/batch
+uv run --project agent agent quote AAPL # fetch a quote through the webapp
+uv run --project agent pytest agent/tests -q # run the offline test suite (no real network)
 ```
 
 ## Layout
 
-```
+```text
 agent/
 ├── src/agent_core/
-│   ├── cli.py                # Typer CLI: init / health / quote
-│   ├── config.py             # pydantic-settings, loaded from .env
-│   ├── logging_conf.py       # structured logging
-│   ├── models/               # model/provider abstraction
+│   ├── cli.py                     # Typer CLI: init / health / quote / holdings / modelping
+│   ├── config.py                  # pydantic-settings loaded from environment / .env
+│   ├── logging_conf.py            # structured logging setup
+│   ├── models/
+│   │   └── openai_compatible.py   # single-request model connectivity ping (flash / pro)
 │   ├── runtime/
-│   │   └── webapp_client.py  # HTTP client to the NestJS webapp
-│   └── tools/                # tool layer (market, web, finance, workflow)
-├── tests/test_smoke.py       # pytest + pytest-httpx, fully offline
-├── data/checkpoints/         # JSONL run/event logs (runtime, kept empty in git)
-├── .env.example              # environment template (committed)
+│   │   ├── checkpoint.py          # local append-only JSONL event log and replay helper
+│   │   └── webapp_client.py       # HTTP bridge to the NestJS webapp
+│   └── tools/
+│       └── __init__.py            # empty placeholder (production tools live in server/)
+├── tests/
+│   ├── test_checkpoint.py         # offline JSONL checkpoint & replay tests
+│   ├── test_models.py             # offline OpenAI-compatible ping tests
+│   └── test_smoke.py              # offline config & WebappClient mock-transport tests
+├── data/checkpoints/              # local JSONL logs (git-ignored except .gitkeep)
+├── .env.example                   # environment template
 └── pyproject.toml
 ```
 
-## Design principles
-
-- **Model-agnostic** — every provider sits behind one interface; switch Ark / DeepSeek / any OpenAI-compatible endpoint via `.env`, without changing agent code.
-- **Explicit control flow** — the agent loop (tool selection, observation, termination) is implemented directly in this repository rather than hidden inside a heavyweight framework, so the control flow stays easy to debug and reason about.
-- **Database isolation** — the agent reads and writes business data only through the webapp's HTTP API with an `x-agent-token`; the server injects the user context and enforces ownership.
-- **Deterministic tests** — external HTTP is mocked, so the test suite runs fully offline and is CI-safe.
-
 ## Configuration
 
-Set values in `agent/.env` (copied from `.env.example`; secrets are git-ignored):
+Values read by `agent_core.config.Settings` (from environment variables or `agent/.env`; secrets are git-ignored):
 
 | Variable | Purpose |
 |---|---|
-| `ARK_API_KEY` | Volcengine Ark API key |
-| `DEEPSEEK_API_KEY` | DeepSeek API key |
-| `ARK_MODEL` | model id used for the Ark provider |
-| `WEBAPP_BASE_URL` | base URL of the NestJS webapp, e.g. `http://127.0.0.1:3000` |
-| `WEBAPP_AGENT_TOKEN` | shared secret sent as the `x-agent-token` header |
-| `WEBAPP_DEFAULT_USER_ID` | user id used in local development |
+| `WEBAPP_BASE_URL` | Base URL of the NestJS webapp (default `http://localhost:3000`) |
+| `WEBAPP_AGENT_TOKEN` | Shared secret sent as `x-agent-token` to `/openapi/agent-gateway/*` |
+| `WEBAPP_DEFAULT_USER_ID` | Optional user id sent as `x-agent-user-id` in local development |
+| `MODEL_BASE_URL` | OpenAI-compatible base URL used by `agent modelping` |
+| `DEFAULT_TIER` | Default tier for `modelping` (`flash` or `pro`) |
+| `FLASH_API_KEY` / `FLASH_MODEL` | API key and model id for the `flash` tier |
+| `PRO_API_KEY` / `PRO_MODEL` | API key and model id for the `pro` tier |
+| `CHECKPOINT_DIR` | Directory for local JSONL event logs (default `data/checkpoints`) |
+| `LOG_LEVEL` | Logging level (default `INFO`) |
 
 ## License
 

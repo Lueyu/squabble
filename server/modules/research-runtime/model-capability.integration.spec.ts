@@ -48,11 +48,8 @@ test('explicit tool compatibility probe costs two requests; lost-response replay
     assert.equal(replay.runId, first.runId); assert.equal(requests, 2);
     assert.equal(await service.enabled(owner, undefined, 'fast'), true);
     await service.disable(owner, ''); assert.equal(await service.enabled(owner, undefined, 'fast'), false);
-    assert.equal(await service.driver(owner, ''), 'controlled');
-    await service.setDriver(owner, { connectionId: '', driver: 'deep_agents' });
-    assert.equal(await service.driver(owner, ''), 'deep_agents');
-    assert.equal(await service.driver(randomUUID(), ''), 'controlled');
-    assert.equal(requests, 2, 'changing a driver preference never starts a model request');
+    assert.equal((await service.list(owner)).length, 1);
+    assert.equal(requests, 2, 'reading or disabling capabilities never starts a model request');
     assert.equal((await budget.getUsage(owner)).dayCalls, 2);
   } finally { await client.end(); await admin.unsafe(`drop schema ${ns} cascade`); await admin.end(); }
 });

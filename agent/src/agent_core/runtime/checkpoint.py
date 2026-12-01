@@ -1,7 +1,8 @@
-"""Append-only JSONL event log for run checkpointing.
+"""Local append-only JSONL event log for companion CLI checkpointing.
 
-This is the Day 3 foundation for long-run reliability (the full resume feature
-lands in M3). The design is event sourcing:
+Production server-side durable step/tool state machines live in
+``server/modules/research-runtime/``. This helper provides lightweight local
+event-log persistence for CLI runs:
 
   - A run never mutates stored state in place. It *appends* immutable events to
     ``<checkpoint_dir>/<run_id>.jsonl``, one JSON object per line.

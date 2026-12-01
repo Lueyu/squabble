@@ -1,7 +1,7 @@
 [project]
 name = "stock-agent"
 version = "0.1.0"
-description = "Model-agnostic Python agent for portfolio research and market analysis"
+description = "Optional local companion CLI scaffold for Squabble"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -33,4 +33,5 @@ packages = ["src/agent_core"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+testpaths = ["tests"]
 asyncio_mode = "auto"

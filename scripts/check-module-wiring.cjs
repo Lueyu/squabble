@@ -47,7 +47,7 @@ async function main() {
     ['local-agents/local-agents.service', 'LocalAgentsService'],
     ['research-runtime/runtime-journal.service', 'RuntimeJournalService'],
     ['research-runtime/research-runtime.service', 'ResearchRuntimeService'],
-    ['research-runtime/drivers/deep-agents.driver', 'DeepAgentsDriver'],
+    ['research-runtime/drivers/controlled-runtime.driver', 'ControlledRuntimeDriver'],
     ['tool-connections/tool-connections.service', 'ToolConnectionsService'],
     ['tool-actions/tool-actions.service', 'ToolActionsService'],
     ['research-artifacts/research-artifacts.service', 'ResearchArtifactsService'],

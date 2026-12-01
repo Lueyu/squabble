@@ -1,1 +1,1 @@
-"""Model providers (full abstraction in M1)."""
+"""Minimal OpenAI-compatible model connectivity helpers for the local companion CLI."""

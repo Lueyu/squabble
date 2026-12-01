@@ -107,7 +107,7 @@ not a live migration version.
    update-backup storage when moving an installation. Keep a dated protected
    backup outside the release tree; never commit it or show its contents.
    Include `RESEARCH_ARTIFACT_ROOT`, document originals/import files and the
-   encrypted runtime/compute/Deep Agents tables introduced by migrations53–58.
+   encrypted runtime/compute tables introduced by migrations53–58.
    Put the artifact root outside a replaceable release and verify its owner-bound
    size/hash manifest with the restored DB. Optional parser/E2B template/model
    versions and secrets are separate deployment dependencies; missing services

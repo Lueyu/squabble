@@ -42,7 +42,7 @@ export interface RuntimeRun {
   id: string;
   identity: RuntimeIdentity;
   memberAttemptId: string | null;
-  driver: 'controlled' | 'deep_agents';
+  driver: 'controlled';
   frozenInputHash: string;
   frozenInput: RuntimeFrozenInputSnapshot;
   policySnapshot: RuntimeExecutionPolicy;

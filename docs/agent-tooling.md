@@ -48,11 +48,10 @@ the inbound scoped-session interface for another client to call Squabble.
    every provider operation works or that a remote account is currently healthy.
 4. Explicitly run the selected model connection's tool-calling probe. This can
    charge up to two model requests and one side-effect-free echo invocation.
-   Cached status reads and driver selection make no model request. A lost probe
-   response keeps its request identity; retrying the same request reuses receipts.
-5. Leave the default **controlled** driver selected, or explicitly choose
-   **Deep Agents** for read-only research. The chosen route is frozen for each
-   saved turn; changing preferences never reroutes an existing attempt.
+   Cached status reads make no model request. A lost probe response keeps its
+   request identity; retrying the same request reuses receipts. Successful
+   verification freezes the controlled runtime route for each saved turn;
+   changing capability settings never reroutes an existing attempt.
 
 Credentials, model prompts and private tool payloads are encrypted private state.
 No owner-facing API accepts arbitrary host commands or a global tools/call proxy.
@@ -171,11 +170,9 @@ saved through the owner-scoped settings UI, not global environment defaults.
 | `E2B_API_KEY`, `E2B_ANALYTICS_TEMPLATE_ID`, `E2B_ANALYTICS_TEMPLATE_VERSION` | Optional historical cloud compatibility; not a local compute prerequisite |
 | `COMPUTE_CLEANUP_WORKER_ENABLED` | Set `true` to reconcile bounded pending cleanup work |
 
-Deep Agents refuses execution when `LANGCHAIN_TRACING`, `LANGCHAIN_TRACING_V2`
-or `LANGSMITH_TRACING` enables external framework tracing. Existing opt-in
-Langfuse exports remain metadata-only; prompts, answers, holdings and keys are
-excluded. None of these new services requires opening local authentication to a
-public listener.
+Existing opt-in Langfuse exports remain metadata-only; prompts, answers,
+holdings and keys are excluded. None of these new services requires opening
+local authentication to a public listener.
 
 ## Deployment, backup and verification
 
@@ -212,8 +209,8 @@ quality claim or silently enable a provider to make a demonstration work.
 
 标准套件在“设置 → 工具”显示资料、金融、网页和本地沙箱的真实准备状态，一屏确认本地
 处理与公开联网权限。高级入口保留自定义 MCP 和可选云服务；保存自动发现目录，授权另行
-确认。再按需显式验证模型工具调用，探测可能计费，查看设置不会自动探测。Deep Agents
-是共用预算、回执和权限的只读替代运行器，不额外开放文件系统或子 Agent。
+确认。再按需显式验证模型工具调用，探测可能计费，查看设置不会自动探测；运行期统一由自研
+受限单步运行器（`ResearchRuntimeService`）托管预算、回执与恢复（见 [ADR 0001](adr/0001-custom-durable-tool-loop.md)）。
 
 外部写入先展示可编辑预览；修改使旧确认失效，不重跑研究。确认仅授权该次外部操作，
 不代表采纳报告、启用投资策略或生成成交。取消后不再发布结果；供应商状态未知时保留

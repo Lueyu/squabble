@@ -70,7 +70,7 @@ horizontal scrolling and supported multiline controls distinct from clipping.
 
 Agent tooling (migrations53–58) uses `RESEARCH_TEST_DATABASE_URL` plus
 `TOOL_CONNECTIONS_TEST_DATABASE_URL`, both disposable PostgreSQL16. Include
-`research-runtime/*.spec.ts`, `research-runtime/drivers/*.spec.ts`,
+`research-runtime/*.spec.ts`,
 `tool-connections/*.spec.ts`, `tool-connections/providers/*.spec.ts`,
 `tool-actions/*.spec.ts`, `research-artifacts/*.spec.ts`,
 `research-compute/*.spec.ts`, `research-core/model-step.spec.ts`,
@@ -83,7 +83,7 @@ Browser fixtures use actual Chromium. Python analytics uses actual pinned
 QuantStats/Backtrader: `uv sync --project workers/analytics --frozen`, then
 `uv run --project workers/analytics python -m pytest workers/analytics/tests -q`.
 Do not replace missing live OCR/cloud prerequisites with a skipped “pass.”
-Explicit provider probes can charge money; status GETs and driver preferences
+Explicit provider probes can charge money; status GETs and capability reads
 must not send model requests. New settings/artifact flows need fictional UI
 acceptance at desktop1440/mobile390. See `docs/agent-tooling.md` for limits.
 
