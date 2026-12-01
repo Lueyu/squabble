@@ -58,7 +58,7 @@ The overview uses saved observations only. Missing dates break the line, and ret
 
 ## Upgrade and data behavior
 
-- Back up the current database before upgrading. Startup applies the current ordered migration list in [`server/common/platform/database.provider.ts`](../server/common/platform/database.provider.ts); fresh installations include the same schema. The Docker runtime ships the entire migration directory.
+- Back up the current database before upgrading. Startup applies the current ordered migration list in [`server/common/platform/migration-runner.ts`](../server/common/platform/migration-runner.ts); fresh installations include the same schema. The Docker runtime ships the entire migration directory.
 - Duplicate cash rows are archived before enforcing one owner/currency row. Conflicting nonzero duplicates require reconciliation and are never summed blindly. Opening positions are checkpointed once; restarting does not checkpoint new trades or promote new unconfirmed cash.
 - Existing holdings, transactions, completed trades, raw research and report archives remain available. Known legacy report sources are linked to their original discussion without replacing valid references.
 - Legacy managed automatic accounts without an explicitly confirmed investor strategy pause on upgrade. In-flight candidates and reservations are cancelled; completed records remain. Review and apply a strategy before resuming.
