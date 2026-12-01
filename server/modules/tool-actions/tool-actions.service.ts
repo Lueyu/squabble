@@ -109,10 +109,19 @@ export class ToolActionsService {
   }
   async authorizeResume(tx: Transaction, owner: string, runId: string): Promise<void> {
     const rows = await tx.select().from(toolActions).where(and(eq(toolActions.owner, owner), eq(toolActions.runId, runId))).for('update');
-    if (!rows.length || rows.some(row => !['approved', 'completed'].includes(row.state))) throw new ConflictException('TOOL_ACTION_APPROVAL_REQUIRED');
+    if (!rows.length || rows.some(row => !['approved', 'rejected', 'completed'].includes(row.state))) {
+      throw new ConflictException('TOOL_ACTION_APPROVAL_REQUIRED');
+    }
     for (const row of rows) {
-      if (row.state === 'approved' && row.expiresAt <= new Date()) throw new ConflictException('TOOL_ACTION_PREVIEW_EXPIRED');
-      await this.validate(tx, owner, this.contents(row));
+      const preview = this.contents(row);
+      if (row.state === 'approved') {
+        if (row.expiresAt <= new Date()) throw new ConflictException('TOOL_ACTION_PREVIEW_EXPIRED');
+        await this.validate(tx, owner, preview);
+      } else if (row.state === 'rejected') {
+        await this.assertVisible(tx, owner, preview);
+      } else {
+        await this.validate(tx, owner, preview);
+      }
     }
   }
   async cancelRun(owner: string, runId: string): Promise<void> {

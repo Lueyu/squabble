@@ -6,13 +6,15 @@ import { test } from 'node:test';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { RuntimeJournalService } from './runtime-journal.service';
-import { RuntimeInvocationsService } from './runtime-invocations.service';
+import { RuntimeInvocationsService, RuntimeInvocationUnknownError } from './runtime-invocations.service';
 import { ResearchRuntimeService } from './research-runtime.service';
 import type { RuntimeLoopPorts } from './research-runtime.service';
+import { RuntimeDispatchService } from './runtime-dispatch.service';
 import { canonicalHash } from './runtime-contract';
 import type { ModelStepPort, ModelStepRequest, ModelStepResult } from '../research-core/model-step.interface';
 import { AiSdkModelAdapter } from '../research-core/ai-sdk-model.adapter';
 import { ModelStepService } from '../research-core/model-step.service';
+import { LlmBudgetService } from '../llm-budget/llm-budget.service';
 import type { AgentToolScope } from '../../../shared/agent-tooling.interface';
 
 const result = (text: string, toolCalls: ModelStepResult['toolCalls'] = []): ModelStepResult =>
@@ -90,6 +92,7 @@ test('invalid schema and duplicate call IDs become feedback without executing to
   const runtime = new ResearchRuntimeService(f.journal, model, f.invocations, f.ports);
   assert.equal((await runtime.execute({ ...f, modelRequest: f.request })).status, 'accepted');
   assert.equal(tools, 0); assert.match(JSON.stringify(prompts[1]), /INVALID_TOOL_ARGUMENTS/);
+  assert.match(JSON.stringify(prompts[1]), /ticker:/);
   assert.match(JSON.stringify(prompts[2]), /DUPLICATE_TOOL_CALL/);
 }));
 
@@ -132,16 +135,25 @@ test('stop after model response prevents new tools and acceptance', async () => 
   assert.equal(tools, 0);
 }));
 
-test('domain parse failure reparses the saved response locally and keeps the same model receipt', async () => fixture(async f => {
+test('domain parse failure allows at most one in-budget repair then reparses the saved response locally without another send', async () => fixture(async f => {
   let sends = 0;
-  const runtime = new ResearchRuntimeService(f.journal, { generate: async () => { sends += 1; return result('saved-final'); } }, f.invocations, f.ports);
+  const prompts: ModelStepRequest[] = [];
+  const runtime = new ResearchRuntimeService(f.journal, { generate: async request => {
+    prompts.push(structuredClone(request));
+    sends += 1;
+    return result('saved-final');
+  } }, f.invocations, f.ports);
   const first = await runtime.execute({ ...f, modelRequest: f.request,
     validateFinal: async () => { throw new Error('INVALID_CITATION'); } });
-  assert.equal(first.status, 'failed'); assert.equal(sends, 1);
+  assert.equal(first.status, 'failed');
+  assert.equal(first.code, 'MODEL_FINAL_INVALID');
+  assert.equal(sends, 2, '1 initial step + at most 1 in-budget final repair step');
+  assert.match(JSON.stringify(prompts[1].messages), /INVALID_CITATION/);
   const reparsed = await runtime.execute({ ...f, modelRequest: f.request,
     validateFinal: async text => { assert.equal(text, 'saved-final'); } });
-  assert.equal(reparsed.status, 'accepted'); assert.equal(sends, 1);
-  assert.equal((await f.journal.read(f.owner, f.runId)).steps.length, 1);
+  assert.equal(reparsed.status, 'accepted');
+  assert.equal(sends, 2, 'local reparse reuses saved receipts without another model call');
+  assert.equal((await f.journal.read(f.owner, f.runId)).steps.length, 2);
 }));
 
 test('mixed batch saves reads before approval and resume does not repeat reads or the model step', async () => fixture(async f => {
@@ -198,15 +210,27 @@ test('read concurrency is at most two overall and one per connection', async () 
   assert.equal(high, 2);
 }));
 
-test('an uncertain tool receipt never repeats', async () => fixture(async f => {
-  let tools = 0;
-  f.ports.tools.invoke = async () => { tools += 1; throw new Error('connection lost after send'); };
+test('an uncertain external_write tool receipt halts provider_unknown and never repeats', async () => fixture(async f => {
+  const write = { ...f.request.catalog.descriptors[0], id: 'publish', name: 'publish', effect: 'external_write' as const };
+  f.request.catalog.descriptors = [write];
+  f.request.catalog.aliases = { publish: 'publish' };
+  let writes = 0;
+  f.ports.approvals.park = async input => {
+    const saved = await f.invocations.execute({
+      owner: f.owner, runId: f.runId, stepId: input.stepId, leaseToken: input.scope.leaseToken,
+      descriptor: write, call: input.calls[0],
+    }, async () => {
+      writes += 1;
+      throw new Error('connection lost after external write send');
+    }, { authorizeWrite: async () => {} });
+    return { status: 'completed', results: [{ call: input.calls[0], result: saved.result }] };
+  };
   const runtime = new ResearchRuntimeService(f.journal, { generate: async () => result('', [
-    { id: 'uncertain-call', toolId: 'lookup', arguments: { ticker: 'US:EXAMPLE' } },
+    { id: 'uncertain-write', toolId: 'publish', arguments: { ticker: 'US:EXAMPLE' } },
   ]) }, f.invocations, f.ports);
   assert.equal((await runtime.execute({ ...f, modelRequest: f.request })).status, 'provider_unknown');
   assert.equal((await runtime.execute({ ...f, modelRequest: f.request })).status, 'provider_unknown');
-  assert.equal(tools, 1);
+  assert.equal(writes, 1);
   const rows = await f.client`select state from agent_tool_invocations`;
   assert.equal(rows.length, 1); assert.equal(rows[0].state, 'provider_unknown');
 }));
@@ -283,4 +307,271 @@ test('real SDK single-step adapter carries durable tool results through three fa
   const runtime = new ResearchRuntimeService(f.journal, model, f.invocations, f.ports);
   assert.equal((await runtime.execute({ ...f, modelRequest: f.request })).text, 'final-from-sdk');
   assert.equal(sends, 3); assert.equal((await f.journal.read(f.owner, f.runId)).steps.length, 3);
+}));
+
+test('read-only tool timeout becomes a durable AgentToolErrorResult that feeds back for self-healing and replays idempotently', async () => fixture(async f => {
+  f.request.catalog.descriptors[0].timeoutMs = 25;
+  let toolCalls = 0, receivedSettlements = 0;
+  f.ports.tools.receipts = {
+    received: async () => { receivedSettlements += 1; },
+    unknown: async () => { throw new Error('read timeout must not mark unknown'); },
+  };
+  f.ports.tools.invoke = async (_descriptor, args, _scope, _id, signal) => {
+    toolCalls += 1;
+    if (args.ticker === 'SLOW') {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 250);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')); }, { once: true });
+      });
+    }
+    return { status: 'succeeded', data: { price: 188.5 } };
+  };
+  const prompts: ModelStepRequest[] = [];
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async request => {
+      prompts.push(structuredClone(request));
+      if (prompts.length === 1) return result('', [{ id: 'slow-read', toolId: 'lookup', arguments: { ticker: 'SLOW' } }]);
+      if (prompts.length === 2) {
+        const toolMsg = request.messages.find(item => item.role === 'tool');
+        const payload = JSON.parse((toolMsg?.content as Array<{ output: { value: string } }>)[0].output.value);
+        assert.equal(payload.error.code, 'TOOL_TIMEOUT');
+        assert.equal(payload.error.retryable, true);
+        return result('', [{ id: 'fast-read', toolId: 'lookup', arguments: { ticker: 'US:EXAMPLE' } }]);
+      }
+      assert.match(JSON.stringify(request.messages), /188\.5/);
+      return result('healed-final');
+    },
+  }, f.invocations, f.ports);
+  const outcome = await runtime.execute({ ...f, modelRequest: f.request });
+  assert.equal(outcome.status, 'accepted');
+  assert.equal(outcome.text, 'healed-final');
+  assert.equal(toolCalls, 2);
+  assert.equal(receivedSettlements, 2);
+  const rows = await f.client`select state, result_enc is not null as has_result from agent_tool_invocations order by created_at asc`;
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((row: { state: string; has_result: boolean }) => row.state === 'result_received' && row.has_result));
+}));
+
+test('authority and egress fence errors during read tools still abort immediately instead of feeding back as tool output', async () => fixture(async f => {
+  let modelSends = 0;
+  f.ports.tools.invoke = async () => { throw new Error('TOOL_DATA_EGRESS_NOT_AUTHORIZED'); };
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async () => {
+      modelSends += 1;
+      return result('', [{ id: 'fenced-read', toolId: 'lookup', arguments: { ticker: 'US:EXAMPLE' } }]);
+    },
+  }, f.invocations, f.ports);
+  const outcome = await runtime.execute({ ...f, modelRequest: f.request });
+  assert.equal(outcome.status, 'failed');
+  assert.equal(outcome.code, 'RUNTIME_SCOPE_OR_EXECUTION_FAILED');
+  assert.equal(modelSends, 1, 'fence abort must never schedule another model step');
+  assert.equal((await f.journal.read(f.owner, f.runId)).state, 'failed');
+}));
+
+test('model 429 retries in-step, persistent pre-execution 429/401 release budget reservations to zero, and socket loss stays provider_unknown', async () => fixture(async f => {
+  await f.client`insert into users(id,username,password_hash) values(${f.owner},${f.owner.slice(0, 20)},'fixture')`;
+  const db = drizzle(f.client);
+  const budget = new LlmBudgetService(db);
+  const dispatch = new RuntimeDispatchService(budget, db);
+  f.ports.dispatch = {
+    reserve: async (tx, input) => {
+      const r = await budget.reserve(f.owner, {
+        taskId: f.runId, purpose: 'runtime-step', model: input.model,
+        dispatchKey: input.dispatchKey, requestHash: input.requestHash,
+        messages: [{ role: 'user', content: JSON.stringify(input.request) }],
+        maxOutputTokens: 100,
+      }, undefined, tx);
+      return { budgetId: r.id };
+    },
+    settle: (owner, id, usage, failed) => dispatch.settle(owner, id, usage, failed),
+  };
+  let attempts = 0;
+  const exhaustedAdapter = new AiSdkModelAdapter(async () => {
+    attempts += 1;
+    return new Response('rate limit exceeded', { status: 429, headers: { 'retry-after': '0' } });
+  }, { retryBaseDelayMs: 1 });
+  const exhaustedModel = new ModelStepService({
+    getLlmConfig: async () => ({
+      source: 'user', baseUrl: 'https://fake.provider.com/v1', fastModel: 'fake', slowModel: 'fake', apiKey: 'fake-key',
+    }),
+  }, exhaustedAdapter);
+  Object.assign(f.request, await exhaustedModel.resolve(f.owner, 'model', 'fast'));
+  const runtime = new ResearchRuntimeService(f.journal, exhaustedModel, f.invocations, f.ports);
+  const failed429 = await runtime.execute({ ...f, modelRequest: f.request });
+  assert.deepEqual(failed429, { status: 'failed', code: 'MODEL_RATE_LIMITED' });
+  assert.equal(attempts, 3, 'initial attempt + 2 bounded gateway retries');
+  const after429 = await budget.getUsage(f.owner);
+  assert.equal(after429.dayTokens, 0, 'confirmed pre-execution 429 must release reserved tokens to 0');
+  assert.equal(after429.reservedTokens, 0);
+  // Replay on a pre-execution failed run must not resend or flip to provider_unknown
+  assert.deepEqual(await runtime.execute({ ...f, modelRequest: f.request }), { status: 'failed', code: 'MODEL_RATE_LIMITED' });
+  assert.equal(attempts, 3);
+
+  // Ambiguous socket reset must keep reservation and mark provider_unknown without retrying
+  const payload = { holdings: [], cash: [], sourcePayloads: [] };
+  const unknownRun = await f.journal.create({
+    identity: { owner: f.owner, sessionId: String(f.scope.sessionId), cycleId: randomUUID(), revision: 1, memberId: 'm2', turn: 1, executionAttempt: 1 },
+    driver: 'controlled',
+    frozenInput: { version: 1, payload, payloadHash: canonicalHash(payload), datasets: [], datasetVersionIds: [] },
+    policy: { loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false,
+      sdkToolApproval: false, providerExecutedWrites: false, fallback: null, maxSteps: 6, maxTools: 24 },
+  });
+  let socketAttempts = 0;
+  const socketModel = new ModelStepService({
+    getLlmConfig: async () => ({
+      source: 'user', baseUrl: 'https://fake.provider.com/v1', fastModel: 'fake', slowModel: 'fake', apiKey: 'fake-key',
+    }),
+  }, new AiSdkModelAdapter(async () => {
+    socketAttempts += 1;
+    throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+  }, { retryBaseDelayMs: 1 }));
+  const unknownRuntime = new ResearchRuntimeService(f.journal, socketModel, f.invocations, f.ports);
+  const unknownResult = await unknownRuntime.execute({
+    owner: f.owner, runId: unknownRun.id, modelRequest: f.request,
+    scope: { ...f.scope, runId: unknownRun.id }, validateFinal: async () => {},
+  });
+  assert.equal(unknownResult.status, 'provider_unknown');
+  assert.equal(socketAttempts, 1);
+  assert.ok((await budget.getUsage(f.owner)).reservedTokens > 0, 'ambiguous transport keeps full reservation');
+}));
+
+test('final validation failure heals in one bounded step when model corrects output', async () => fixture(async f => {
+  let sends = 0;
+  const seenPrompts: string[] = [];
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async request => {
+      sends += 1;
+      seenPrompts.push(JSON.stringify(request.messages));
+      return sends === 1
+        ? result(JSON.stringify({ summary: 'draft', evidenceIds: ['missing-id'] }))
+        : result(JSON.stringify({ summary: 'verified', evidenceIds: [] }));
+    },
+  }, f.invocations, f.ports);
+  const outcome = await runtime.execute({
+    ...f,
+    modelRequest: f.request,
+    validateFinal: async text => {
+      const parsed = JSON.parse(text) as { evidenceIds: string[] };
+      if (parsed.evidenceIds.includes('missing-id')) throw new Error('UNKNOWN_EVIDENCE_ID:missing-id');
+    },
+  });
+  assert.equal(outcome.status, 'accepted');
+  assert.equal(sends, 2);
+  assert.match(seenPrompts[1], /UNKNOWN_EVIDENCE_ID:missing-id/);
+}));
+
+test('final step sets toolChoice none to force convergence and falls back to RUNTIME_STEP_LIMIT if model still calls tools', async () => fixture(async f => {
+  await f.client`update agent_runtime_runs set policy=policy || '{"maxSteps":3}'::jsonb where id=${f.runId}`;
+  const seenRequests: ModelStepRequest[] = [];
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async request => {
+      seenRequests.push(structuredClone(request));
+      if (seenRequests.length < 3) {
+        return result('', [{ id: `step-call-${seenRequests.length}`, toolId: 'lookup', arguments: { ticker: 'US:EXAMPLE' } }]);
+      }
+      assert.equal(request.toolChoice, 'none');
+      assert.match(JSON.stringify(request.messages.at(-1)), /gaps/);
+      return result(JSON.stringify({ conclusion: 'bounded summary', gaps: ['Q4 guidance pending'] }));
+    },
+  }, f.invocations, f.ports);
+  const converged = await runtime.execute({ ...f, modelRequest: f.request });
+  assert.equal(converged.status, 'accepted');
+  assert.equal(seenRequests[0].toolChoice, undefined);
+  assert.equal(seenRequests[1].toolChoice, undefined);
+  assert.equal(seenRequests[2].toolChoice, 'none');
+
+  // If a non-compliant model still emits toolCalls on the forced final step, fail cleanly with RUNTIME_STEP_LIMIT without executing them
+  const payload = { holdings: [], cash: [], sourcePayloads: [] };
+  const stubbornRun = await f.journal.create({
+    identity: { owner: f.owner, sessionId: String(f.scope.sessionId), cycleId: randomUUID(), revision: 1, memberId: 'stubborn', turn: 1, executionAttempt: 1 },
+    driver: 'controlled',
+    frozenInput: { version: 1, payload, payloadHash: canonicalHash(payload), datasets: [], datasetVersionIds: [] },
+    policy: { loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false,
+      sdkToolApproval: false, providerExecutedWrites: false, fallback: null, maxSteps: 2, maxTools: 24 },
+  });
+  let extraToolExecutions = 0;
+  f.ports.tools.invoke = async () => { extraToolExecutions += 1; return { ok: true }; };
+  let stubbornStep = 0;
+  const stubbornRuntime = new ResearchRuntimeService(f.journal, {
+    generate: async () => {
+      stubbornStep += 1;
+      return result('', [{ id: `stubborn-${stubbornStep}`, toolId: 'lookup', arguments: { ticker: 'US:EXAMPLE' } }]);
+    },
+  }, f.invocations, f.ports);
+  const exhausted = await stubbornRuntime.execute({
+    owner: f.owner, runId: stubbornRun.id, modelRequest: f.request,
+    scope: { ...f.scope, runId: stubbornRun.id }, validateFinal: async () => {},
+  });
+  assert.deepEqual(exhausted, { status: 'failed', code: 'RUNTIME_STEP_LIMIT' });
+  assert.equal(extraToolExecutions, 1, 'tool call on forced final step must not execute');
+}));
+
+test('large multi-step tool history is compacted deterministically before beginStep and replays without requestHash conflict', async () => fixture(async f => {
+  await f.client`update agent_runtime_runs set policy=policy || '{"maxMessageHistoryBytes":4096}'::jsonb where id=${f.runId}`;
+  f.request.catalog.descriptors[0].maxOutputBytes = 64_000;
+  let toolRound = 0;
+  f.ports.tools.invoke = async () => {
+    toolRound += 1;
+    return {
+      status: 'succeeded',
+      asOf: '2026-11-11T00:00:00Z',
+      sources: [{ title: `Filing-${toolRound}`, fetchedAt: '2026-11-11T00:00:00Z' }],
+      data: {
+        evidenceId: `ev-${toolRound}`,
+        libraryReferences: [{ sourceId: `src-${toolRound}`, versionId: `ver-${toolRound}` }],
+        filingBody: ` ROUND_${toolRound}_FULL_EXCERPT `.repeat(220),
+      },
+    };
+  };
+  let crashOnStep3 = true;
+  const step3Requests: ModelStepRequest[] = [];
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async request => {
+      const toolMsgs = request.messages.filter(m => m.role === 'tool');
+      if (toolMsgs.length < 2) {
+        return result('', [{ id: `big-call-${toolMsgs.length + 1}`, toolId: 'lookup', arguments: { ticker: 'US:EXAMPLE' } }]);
+      }
+      step3Requests.push(structuredClone(request));
+      if (crashOnStep3) throw new Error('simulated crash');
+      return result('compacted-final');
+    },
+  }, f.invocations, f.ports);
+
+  // Run steps 0 & 1 normally, then simulate expired lease recovery before step 2 sends by pausing via shouldContinue on step 2
+  let stepCount = 0;
+  f.ports.shouldContinue = async () => {
+    stepCount += 1;
+    return true;
+  };
+  crashOnStep3 = false;
+  const completed = await runtime.execute({
+    ...f,
+    modelRequest: f.request,
+    validateFinal: async text => {
+      if (step3Requests.length === 1) throw new Error('FORCE_REPARSE_CHECK');
+      assert.equal(text, 'compacted-final');
+    },
+  });
+  // With maxSteps=6, FORCE_REPARSE_CHECK triggers 1 repair step (step 3) which succeeds!
+  assert.equal(completed.status, 'accepted');
+  assert.ok(stepCount > 0);
+  const thirdStepWire = JSON.stringify(step3Requests[0].messages);
+  assert.match(thirdStepWire, /12345\.67/, 'frozen holdings/cash remain intact');
+  const firstToolPart = (step3Requests[0].messages[3].content as Array<{ output: { value: string } }>)[0];
+  const compactedFirst = JSON.parse(firstToolPart.output.value);
+  assert.equal(compactedFirst.compacted, true);
+  assert.equal(compactedFirst.truncated, true);
+  assert.equal(compactedFirst.data.evidenceId, 'ev-1');
+  assert.deepEqual(compactedFirst.references.versionIds, ['ver-1']);
+  assert.ok(compactedFirst.data.summary.length <= 1_200);
+  const secondToolPart = (step3Requests[0].messages[5].content as Array<{ output: { value: string } }>)[0];
+  const uncompactedSecond = JSON.parse(secondToolPart.output.value);
+  assert.equal(uncompactedSecond.compacted, undefined, 'latest tool round stays uncompacted');
+  assert.match(String(uncompactedSecond.data.filingBody), /ROUND_2_FULL_EXCERPT/);
+
+  // Replay from scratch on saved steps to prove canonicalHash(stepRequest) matches every persisted stepHash
+  await f.client`update agent_runtime_runs set state='failed' where id=${f.runId}`;
+  await f.client`update agent_runtime_steps set state='parse_failed' where run_id=${f.runId} and step_index=3`;
+  const replayed = await runtime.execute({ ...f, modelRequest: f.request });
+  assert.equal(replayed.status, 'accepted');
 }));

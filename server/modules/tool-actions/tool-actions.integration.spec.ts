@@ -116,3 +116,24 @@ test('GET action projections redact revoked source derivatives and missing visib
     assert.equal((await noReadPort.detail(context.owner, preview.id)).state, 'redacted');
   } finally { await context.close(); }
 });
+
+test('authorizeResume permits explicit user rejection for model self-healing while blocking revoked sources', async () => {
+  const context = await fixture();
+  let visible = true;
+  const input = {
+    ...context.input,
+    scope: { ...context.input.scope, sourceVersions: [{ sourceId: randomUUID(), sourceVersionId: randomUUID(), contentHash: 'b'.repeat(64) }] },
+  };
+  const service = new ToolActionsService(context.db, {
+    validate: async () => { if (!visible) throw new Error('SOURCE_REVOKED'); },
+    assertVisible: async () => { if (!visible) throw new Error('SOURCE_REVOKED'); },
+  });
+  try {
+    const preview = await service.prepare(context.owner, input, true);
+    await assert.rejects(context.db.transaction(tx => service.authorizeResume(tx, context.owner, input.runId)), /TOOL_ACTION_APPROVAL_REQUIRED/u);
+    await service.reject(context.owner, preview.id);
+    await context.db.transaction(tx => service.authorizeResume(tx, context.owner, input.runId));
+    visible = false;
+    await assert.rejects(context.db.transaction(tx => service.authorizeResume(tx, context.owner, input.runId)), /TOOL_ACTION_SOURCE_UNAVAILABLE/u);
+  } finally { await context.close(); }
+});

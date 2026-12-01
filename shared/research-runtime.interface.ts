@@ -86,7 +86,7 @@ export interface RuntimeTransition {
   event: 'start' | 'wait_approval' | 'approve' | 'edit_preview' | 'reject' | 'expire'
     | 'cancel' | 'cancel_confirmed' | 'provider_unknown' | 'provider_result'
     | 'provider_terminated' | 'accept' | 'parse_failed' | 'reparse' | 'close_unknown'
-    | 'billing_correction' | 'resume';
+    | 'billing_correction' | 'resume' | 'fail';
   hasStoredResponse?: boolean;
   parseAttemptId?: string;
   providerTerminationConfirmed?: boolean;

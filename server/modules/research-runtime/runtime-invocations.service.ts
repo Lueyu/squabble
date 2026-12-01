@@ -6,12 +6,12 @@ import { agentRuntimeRuns as runs, agentRuntimeSteps as steps, agentToolInvocati
 import type { AgentToolDescriptor } from '../../../shared/agent-tooling.interface';
 import type { RuntimeToolCall } from '../../../shared/research-runtime.interface';
 import { decryptSecret, encryptSecret } from '../settings/settings-security';
-import { canonicalHash } from './runtime-contract';
+import { canonicalHash, isControlFlowToolAbort, toRecoverableToolError } from './runtime-contract';
 import { lockMemoryOwner } from '../research-memory/research-memory.fence';
 
 export interface RuntimeInvocationInput {
   owner: string; runId: string; stepId: string; leaseToken: string;
-  descriptor: AgentToolDescriptor; call: RuntimeToolCall;
+  descriptor: AgentToolDescriptor; call: RuntimeToolCall; abortSignal?: AbortSignal;
 }
 export interface RuntimeInvocationResult { invocationId: string; result: unknown; reused: boolean }
 export interface RuntimeInvocationHooks {
@@ -48,10 +48,33 @@ export class RuntimeInvocationsService {
     return rows.length;
   }
   async assertResolved(owner: string, runId: string, stepId: string): Promise<void> {
-    const rows = await this.db.select({ id: invocations.id, resultEnc: invocations.resultEnc }).from(invocations)
+    const rows = await this.db.select({ id: invocations.id, state: invocations.state, resultEnc: invocations.resultEnc }).from(invocations)
       .where(and(eq(invocations.owner, owner), eq(invocations.runId, runId), eq(invocations.stepId, stepId)));
-    const unresolved = rows.find(row => !row.resultEnc);
+    const unresolved = rows.find(row => !row.resultEnc && !['cancelled', 'failed'].includes(row.state));
     if (unresolved) throw new RuntimeInvocationUnknownError(unresolved.id);
+  }
+  async resolveStep(owner: string, runId: string, stepId: string, calls: readonly RuntimeToolCall[],
+    catalog: readonly AgentToolDescriptor[], hooks: RuntimeInvocationHooks = {}): Promise<Map<string, unknown>> {
+    const rows = await this.db.select().from(invocations)
+      .where(and(eq(invocations.owner, owner), eq(invocations.runId, runId), eq(invocations.stepId, stepId)));
+    const unresolved = rows.find(row => !row.resultEnc && !['cancelled', 'failed'].includes(row.state));
+    if (unresolved) throw new RuntimeInvocationUnknownError(unresolved.id);
+    const resolved = new Map<string, unknown>();
+    for (const row of rows) {
+      if (!row.resultEnc) continue;
+      const call = calls.find(item => item.id === row.toolCallId);
+      if (call) {
+        const descriptor = catalog.find(item => item.id === call.toolId);
+        if (row.argumentsHash !== canonicalHash(call.arguments) || row.toolId !== call.toolId
+          || descriptor && row.catalogVersionId !== descriptor.catalogVersionId) {
+          throw new ConflictException('RUNTIME_TOOL_IDENTITY_CONFLICT');
+        }
+      }
+      const result: unknown = JSON.parse(decryptSecret(row.resultEnc, this.key()));
+      await hooks.received?.(owner, row.id, result);
+      resolved.set(row.toolCallId, result);
+    }
+    return resolved;
   }
   async execute(input: RuntimeInvocationInput, invoke: (invocationId: string) => Promise<unknown>,
     hooks: RuntimeInvocationHooks = {}): Promise<RuntimeInvocationResult> {
@@ -92,15 +115,40 @@ export class RuntimeInvocationsService {
     }
     let result: unknown;
     try {
-      result = await invoke(receipt.row.id);
+      const raw = await invoke(receipt.row.id);
+      if (input.descriptor.effect !== 'external_write' && raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const envelope = raw as Record<string, unknown>;
+        if (envelope.status === 'cancelled') {
+          throw new Error(typeof envelope.errorCode === 'string' ? envelope.errorCode : 'RESEARCH_CANCELLED');
+        }
+        const structuredError = 'error' in envelope && Boolean(envelope.error) && typeof envelope.error === 'object';
+        result = (envelope.status === 'failed' || envelope.status === 'unavailable') && !structuredError
+          ? toRecoverableToolError(input.call, { kind: 'result', value: envelope })
+          : raw;
+      } else {
+        result = raw;
+      }
       const resultEnc = this.seal(result, input.descriptor.maxOutputBytes);
       await this.db.update(invocations).set({ resultEnc, state: 'result_received', updatedAt: new Date() })
         .where(and(eq(invocations.owner, input.owner), eq(invocations.id, receipt.row.id)));
-    } catch {
-      await this.db.update(invocations).set({ state: 'provider_unknown', updatedAt: new Date() })
+    } catch (error) {
+      if (input.descriptor.effect === 'external_write' || error instanceof RuntimeInvocationUnknownError) {
+        await this.db.update(invocations).set({ state: 'provider_unknown', updatedAt: new Date() })
+          .where(and(eq(invocations.owner, input.owner), eq(invocations.id, receipt.row.id)));
+        await hooks.unknown?.(input.owner, receipt.row.id);
+        throw new RuntimeInvocationUnknownError(receipt.row.id);
+      }
+      if (isControlFlowToolAbort(error, input.abortSignal)) {
+        await this.db.update(invocations).set({
+          state: input.abortSignal?.aborted ? 'cancelled' : 'failed', updatedAt: new Date(),
+        }).where(and(eq(invocations.owner, input.owner), eq(invocations.id, receipt.row.id)));
+        await hooks.received?.(input.owner, receipt.row.id, null);
+        throw error;
+      }
+      result = toRecoverableToolError(input.call, { kind: 'thrown', error });
+      const resultEnc = this.seal(result);
+      await this.db.update(invocations).set({ resultEnc, state: 'result_received', updatedAt: new Date() })
         .where(and(eq(invocations.owner, input.owner), eq(invocations.id, receipt.row.id)));
-      await hooks.unknown?.(input.owner, receipt.row.id);
-      throw new RuntimeInvocationUnknownError(receipt.row.id);
     }
     await hooks.received?.(input.owner, receipt.row.id, result);
     return { invocationId: receipt.row.id, result, reused: false };

@@ -196,3 +196,42 @@ test('edited approval resumes the exact receipt once, preserves original assista
   await execute(); assert.equal(state.writes.length, 1); assert.equal(state.wires.length, 2);
   assert.equal((await state.actions.detail(state.owner, edited.id)).state, 'completed');
 }));
+
+test('explicitly rejected write preview resumes without external execution and feeds USER_REJECTED_ACTION back to the model', async () => fixture(async state => {
+  const member = state.members[0];
+  const [attempt] = await state.db.insert(councilMemberAttempts).values({
+    owner: state.owner, sessionId: state.session.id, cycleId: state.session.checkpoint!.cycleId,
+    revision: state.session.revision, memberId: member.id, turn: 0, attempt: 1,
+    resourceKey: 'api:default', inputHash: 'frozen', inputSnapshot: {},
+  }).returning();
+  const row = { ...state.session, memberAttempt: attempt };
+  assert.equal(await state.runtime.eligible(state.owner, row, member), true);
+  const execute = () => state.runtime.execute({
+    owner: state.owner, row, member, prompt: [{ role: 'system', content: 'Return contribution JSON' }],
+    evidence: state.common, context: { member: { name: 'one' } }, shouldContinue: async () => true, activity: async () => {},
+    validate: async (text, sources) => {
+      parseContribution(JSON.parse(text), new Set(sources.map(item => item.id)), { memberId: member.id, phase: 'opening' }, null);
+    },
+  });
+  await assert.rejects(execute(), /RESEARCH_RUNTIME_WAITING_APPROVAL/);
+  assert.equal(state.writes.length, 0);
+  assert.equal(state.wires.length, 1);
+  const preview = (await state.actions.list(state.owner))[0];
+  const rejected = await state.actions.reject(state.owner, preview.id);
+  assert.equal(rejected.state, 'rejected');
+  const pending = await state.runtime.pending(state.owner, preview.runId);
+  await state.db.update(councilSessions).set({
+    status: 'paused', checkpoint: { ...state.session.checkpoint!, runtimePending: [pending] },
+  }).where(eq(councilSessions.id, row.id));
+  const resumeRequest = {
+    action: 'resume_approval' as const, requestKey: randomUUID(), expectedRevision: row.revision,
+    runtimeTarget: { runId: pending.runId, stepId: pending.stepId, expectedCursor: pending.expectedCursor },
+  };
+  assert.equal(await state.runtime.recover(state.owner, row.id, resumeRequest), true);
+  const result = await execute();
+  assert.equal(state.writes.length, 0, 'rejected write action must never execute externally');
+  assert.equal(state.wires.length, 2);
+  const secondWire = JSON.stringify(state.wires[1]);
+  assert.match(secondWire, /USER_REJECTED_ACTION/);
+  assert.match(result.text, /Fixture saved view/);
+}));

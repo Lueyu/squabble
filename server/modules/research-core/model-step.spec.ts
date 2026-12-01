@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AiSdkModelAdapter, publicModelFetch } from './ai-sdk-model.adapter';
+import { AiSdkModelAdapter, ModelStepTransportError, publicModelFetch } from './ai-sdk-model.adapter';
 import type { ModelStepRequest } from './model-step.interface';
 import { ModelStepService } from './model-step.service';
 
@@ -36,11 +36,93 @@ test('AI SDK adapter makes one request and leaves tool execution to the durable 
   assert.deepEqual(result.usage, { inputTokens: 7, outputTokens: 8, totalTokens: 15 });
 });
 
-test('transport errors do not cause an SDK retry or repair call', async () => {
-  let sends = 0;
-  const adapter = new AiSdkModelAdapter(async () => { sends += 1; return new Response('unavailable', { status: 503 }); });
-  await assert.rejects(adapter.generate(request, connection));
-  assert.equal(sends, 1);
+test('deterministic 4xx and ambiguous socket errors never retry while 429/503 perform bounded pre-execution gateway backoff', async () => {
+  let badRequestSends = 0;
+  const badRequestAdapter = new AiSdkModelAdapter(async () => {
+    badRequestSends += 1;
+    return new Response('invalid schema', { status: 400 });
+  }, { retryBaseDelayMs: 1 });
+  await assert.rejects(
+    badRequestAdapter.generate(request, connection),
+    (err: unknown) => err instanceof ModelStepTransportError && err.kind === 'pre_execution_rejected'
+      && err.code === 'MODEL_BAD_REQUEST' && err.httpStatus === 400,
+  );
+  assert.equal(badRequestSends, 1);
+
+  let authSends = 0;
+  const authAdapter = new AiSdkModelAdapter(async () => {
+    authSends += 1;
+    return new Response('unauthorized', { status: 401 });
+  }, { retryBaseDelayMs: 1 });
+  await assert.rejects(
+    authAdapter.generate(request, connection),
+    (err: unknown) => err instanceof ModelStepTransportError && err.kind === 'pre_execution_rejected'
+      && err.code === 'MODEL_AUTH_FAILED' && err.httpStatus === 401,
+  );
+  assert.equal(authSends, 1);
+
+  let socketSends = 0;
+  const socketAdapter = new AiSdkModelAdapter(async () => {
+    socketSends += 1;
+    throw Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+  }, { retryBaseDelayMs: 1 });
+  await assert.rejects(
+    socketAdapter.generate(request, connection),
+    (err: unknown) => err instanceof ModelStepTransportError && err.kind === 'transport_unknown'
+      && err.code === 'MODEL_TRANSPORT_UNKNOWN',
+  );
+  assert.equal(socketSends, 1);
+
+  let gatewaySends = 0;
+  const gatewayAdapter = new AiSdkModelAdapter(async () => {
+    gatewaySends += 1;
+    return new Response('unavailable', { status: 503, headers: { 'retry-after': '0' } });
+  }, { retryBaseDelayMs: 1 });
+  await assert.rejects(
+    gatewayAdapter.generate(request, connection),
+    (err: unknown) => err instanceof ModelStepTransportError && err.kind === 'upstream_unavailable'
+      && err.code === 'MODEL_UPSTREAM_UNAVAILABLE' && err.httpStatus === 503 && err.retryAfterMs === 0,
+  );
+  assert.equal(gatewaySends, 3);
+
+  let rateLimitedSends = 0;
+  const recoveringAdapter = new AiSdkModelAdapter(async () => {
+    rateLimitedSends += 1;
+    if (rateLimitedSends < 3) {
+      return new Response('rate limited', { status: 429, headers: { 'retry-after': '0.005' } });
+    }
+    return Response.json({
+      id: 'recovered-after-429', model: request.model, created: 1,
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'recovered' } }],
+    });
+  }, { retryBaseDelayMs: 1 });
+  assert.equal((await recoveringAdapter.generate(request, connection)).text, 'recovered');
+  assert.equal(rateLimitedSends, 3);
+});
+
+test('toolChoice none disables tool calls only when tools exist and narrows jsonActionMode to final output', async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const adapter = new AiSdkModelAdapter(async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return Response.json({
+      id: 'choice-test', model: request.model, created: 1,
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"type":"final","text":"done"}' } }],
+    });
+  });
+  await adapter.generate({ ...request, toolChoice: 'none' }, connection);
+  assert.equal(bodies[0].tool_choice, 'none');
+
+  const emptyCatalog = structuredClone(request);
+  emptyCatalog.catalog.descriptors = [];
+  emptyCatalog.catalog.aliases = {};
+  await adapter.generate({ ...emptyCatalog, toolChoice: 'none' }, connection);
+  assert.equal(bodies[1].tools, undefined);
+  assert.equal(bodies[1].tool_choice, undefined);
+
+  await adapter.generate({ ...request, jsonActionMode: true, toolChoice: 'none' }, connection);
+  const jsonSystem = String((bodies[2].messages as Array<{ content: string }>)[0].content);
+  assert.match(jsonSystem, /toolChoice: none/);
+  assert.doesNotMatch(jsonSystem, /Tool request: \{"type":"tool_calls"/);
 });
 
 test('missing provider usage remains unknown and invalid arguments survive as local feedback', async () => {

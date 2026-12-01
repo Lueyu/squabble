@@ -320,10 +320,20 @@ export class CouncilToolRuntimeService {
           try {
             let result: unknown;
             const authority = await currentAuthority(_scope);
-            if (descriptor.connectionId === null) result = this.tools.runtimeEnvelope(await this.tools.call(owner, { ...toolScope, runtimeScope: authority },
-              { callId: invocationId, name: descriptor.name, arguments: args }, { signal, shouldContinue: input.shouldContinue,
-                telemetryContext: { runId: run.id, sourceId: row.taskId ?? row.id, parentId: invocationId } }), invocationId);
-            else {
+            if (descriptor.connectionId === null) {
+              const raw = await this.tools.call(owner, { ...toolScope, runtimeScope: authority },
+                { callId: invocationId, name: descriptor.name, arguments: args }, { signal, shouldContinue: input.shouldContinue,
+                  telemetryContext: { runId: run.id, sourceId: row.taskId ?? row.id, parentId: invocationId } });
+              if (raw.status === 'cancelled') {
+                const timedOut = Boolean(signal?.aborted && signal.reason instanceof Error && signal.reason.name === 'TimeoutError');
+                throw new Error(timedOut ? 'RUNTIME_TOOL_TIMEOUT' : raw.errorCode ?? 'RESEARCH_CANCELLED');
+              }
+              if ((raw.status === 'failed' || raw.status === 'unavailable') && raw.errorCode
+                && /^(AGENT_ARCHIVED|AGENT_SOURCE_UNAVAILABLE|TOOL_CAPABILITY_(DISABLED|REVOKED|REVISION_CHANGED|DATA_NOT_AUTHORIZED))$/u.test(raw.errorCode)) {
+                throw new Error(raw.errorCode);
+              }
+              result = this.tools.runtimeEnvelope(raw, invocationId);
+            } else {
               if (!authority.allowedDataClasses.every(kind => descriptor.dataClasses.includes(kind))) throw new Error('TOOL_DATA_EGRESS_NOT_AUTHORIZED');
               const remote = await this.connections.invokeFrozen(owner, descriptor, request.catalog.connectionRevisions[descriptor.connectionId], args,
                 { invocationId, signal, beforeDispatch: () => verify(descriptor) });
@@ -361,12 +371,30 @@ export class CouncilToolRuntimeService {
               connectionRevision: request.catalog.connectionRevisions[descriptor.connectionId!], args: call.arguments, scope: approvalScope,
               accountId, target, attachments: [], costLimit: { maxCalls: 1, maxAmount: null, currency: null }, resourceVersion: null }, true);
           }
-          if (preview.state === 'redacted' || preview.state === 'rejected') throw new Error('TOOL_ACTION_SOURCE_OR_APPROVAL_UNAVAILABLE');
+          if (preview.state === 'redacted') throw new Error('TOOL_ACTION_SOURCE_OR_APPROVAL_UNAVAILABLE');
           previews.push({ call, preview });
         }
-        if (previews.some(item => item.preview.state !== 'approved' && item.preview.state !== 'completed')) return { status: 'waiting_approval', results: [] };
+        if (previews.some(item => !['approved', 'rejected', 'completed'].includes(item.preview.state))) {
+          return { status: 'waiting_approval', results: [] };
+        }
         const results: Array<{ call: typeof batch.calls[number]; result: unknown }> = [];
         for (const item of previews) {
+          if (item.preview.state === 'rejected') {
+            results.push({
+              call: item.call,
+              result: {
+                toolCallId: item.call.id,
+                toolId: item.preview.descriptor.id,
+                status: 'failed',
+                error: {
+                  code: 'USER_REJECTED_ACTION',
+                  message: 'User rejected this write action preview. Adjust your plan or finish without executing this external write.',
+                  retryable: false,
+                },
+              },
+            });
+            continue;
+          }
           const descriptor = item.preview.descriptor;
           const saved = await this.invocations.execute({ owner, runId: run.id, stepId: batch.stepId, leaseToken: batch.scope.leaseToken,
             descriptor, call: { ...item.call, arguments: item.preview.args } }, async invocationId => {

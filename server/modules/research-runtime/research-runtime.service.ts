@@ -1,14 +1,17 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { ModelMessage } from 'ai';
-import { z } from 'zod';
 import type { AgentToolDescriptor, AgentToolErrorResult, AgentToolScope } from '../../../shared/agent-tooling.interface';
 import type { RuntimeFrozenInputSnapshot, RuntimeToolCall } from '../../../shared/research-runtime.interface';
 import { ModelStepService } from '../research-core/model-step.service';
-import type { ModelStepPort, ModelStepRequest, ModelStepResult, ModelStepUsage } from '../research-core/model-step.interface';
+import { ModelStepTransportError, type ModelStepPort, type ModelStepRequest, type ModelStepResult, type ModelStepUsage } from '../research-core/model-step.interface';
 import { RuntimeJournalService } from './runtime-journal.service';
 import { RuntimeInvocationsService, RuntimeInvocationUnknownError } from './runtime-invocations.service';
 import type { RuntimeInvocationHooks } from './runtime-invocations.service';
-import { assertFrozenInputSnapshot, canonicalHash, parseJsonAction, validateAgentToolDescriptor } from './runtime-contract';
+import {
+  assertFrozenInputSnapshot, canonicalHash, compactToolMessageHistory,
+  formatToolArgumentValidationError, isControlFlowToolAbort, parseJsonAction,
+  planToolBatch, validateAgentToolDescriptor,
+} from './runtime-contract';
 import { runtimeLimits } from './runtime-limits';
 
 type RuntimeTx = Parameters<Parameters<import('../../common/platform').PostgresJsDatabase['transaction']>[0]>[0];
@@ -29,15 +32,27 @@ export interface RuntimeLoopPorts {
 }
 export interface RuntimeExecuteInput {
   owner: string; runId: string; modelRequest: ModelStepRequest; scope: AgentToolScope;
-  /** Exact turn/evidence parser. Failure is local and never schedules model repair. */
+  /** Exact turn/evidence parser. Allows at most one bounded in-budget repair step when steps remain. */
   validateFinal(text: string, scope: AgentToolScope): Promise<void>;
 }
 export interface RuntimeExecuteResult { status: string; text?: string; code?: string }
 
+const FINAL_CONVERGENCE_PROMPT =
+  'Final step reached: do not invoke any more tools. Immediately return the required final structured response grounded only in verified evidence gathered so far, and explicitly list any unresolved or unverified items in gaps.';
+
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 function validateArguments(descriptor: AgentToolDescriptor, args: Record<string, unknown>): string | null {
-  try { return z.fromJSONSchema(descriptor.inputSchema).safeParse(args).success ? null : 'INVALID_TOOL_ARGUMENTS'; }
-  catch { return 'INVALID_TOOL_ARGUMENTS'; }
+  const error = formatToolArgumentValidationError(descriptor, args);
+  return error ? error.message : null;
+}
+function sanitizeFinalValidationReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'MODEL_FINAL_INVALID';
+  const cleaned = message.replace(/[\u0000-\u001f]+/gu, ' ').trim().slice(0, 240);
+  return cleaned || 'MODEL_FINAL_INVALID';
+}
+function buildFinalRepairPrompt(reason: string, jsonActionMode: boolean): string {
+  const base = `Final output validation failed (${reason}). Return a corrected final response strictly matching the required schema and citing only verified evidence IDs from this session (do not repeat invalid citations or invent facts).`;
+  return jsonActionMode ? `${base} Wrap the response as {"type":"final","text":"..."}.` : base;
 }
 
 /** The sole owner of model/tool iteration. Saved receipts are inputs, never new send permissions. */
@@ -96,10 +111,32 @@ export class ResearchRuntimeService {
       }
       const descriptor = request.catalog.descriptors.find(tool => tool.id === call.toolId);
       if (!descriptor) errors.push(this.feedback(stepId, ordinal, 'UNKNOWN_TOOL', call));
-      else if (call.invalid || validateArguments(descriptor, call.arguments)) errors.push(this.feedback(stepId, ordinal, 'INVALID_TOOL_ARGUMENTS', call));
-      else calls.push(call);
+      else {
+        const validation = formatToolArgumentValidationError(descriptor, call.arguments, Boolean(call.invalid));
+        if (call.invalid || validation) {
+          errors.push({
+            toolCallId: call.id,
+            toolId: call.toolId,
+            status: 'failed',
+            error: {
+              code: 'INVALID_TOOL_ARGUMENTS',
+              message: validation?.message ?? 'INVALID_TOOL_ARGUMENTS',
+              retryable: false,
+              ...(validation?.hint ? { hint: validation.hint } : {}),
+              ...(validation?.issues.length ? { issues: validation.issues } : {}),
+            },
+          });
+        } else {
+          calls.push(call);
+        }
+      }
     });
     return { calls, errors, text: response.text };
+  }
+
+  private appendFinalRepair(messages: ModelMessage[], text: string, reason: string, jsonActionMode: boolean): void {
+    if (text) messages.push({ role: 'assistant', content: text });
+    messages.push({ role: 'user', content: buildFinalRepairPrompt(reason, jsonActionMode) });
   }
 
   private appendAssistant(messages: ModelMessage[], text: string, calls: RuntimeToolCall[], errors: AgentToolErrorResult[],
@@ -151,10 +188,20 @@ export class ResearchRuntimeService {
     }, 20_000);
     timer.unref();
     const priorIds = new Set<string>();
+    let repairsUsed = 0;
+    const maxFinalRepairs = typeof run.policy.maxFinalRepairs === 'number' && Number.isSafeInteger(run.policy.maxFinalRepairs)
+      ? Math.min(1, Math.max(0, run.policy.maxFinalRepairs)) : 1;
     try {
       for (let index = 0; index < limits.maxSteps; index += 1) {
         if (!await this.guard(scope, 'model')) return { status: (await this.journal.read(input.owner, input.runId)).state };
         const stepRequest = clone(request);
+        stepRequest.messages = compactToolMessageHistory(stepRequest.messages, limits.maxMessageHistoryBytes);
+        const forceFinal = limits.maxSteps >= 2 && index === limits.maxSteps - 1
+          && (priorIds.size > 0 || repairsUsed > 0) && run.policy.purpose !== 'capability_probe';
+        if (forceFinal) {
+          stepRequest.toolChoice = 'none';
+          stepRequest.messages = [...stepRequest.messages, { role: 'user', content: FINAL_CONVERGENCE_PROMPT }];
+        }
         const existing = (await this.journal.read(input.owner, input.runId)).steps[index];
         if (existing && (existing.model !== request.model || existing.requestHash !== canonicalHash(stepRequest))) {
           throw new Error('RUNTIME_REQUEST_CONFLICT');
@@ -162,11 +209,15 @@ export class ResearchRuntimeService {
         const { step, fresh } = existing ? { step: existing, fresh: false }
           : await this.journal.beginStep(input.owner, input.runId, claim.token,
             { index, model: request.model, request: stepRequest },
-            async (tx, identity) => this.ports.dispatch.reserve(tx, { ...identity, owner: input.owner,
+            async (tx, identity) => this.ports!.dispatch.reserve(tx, { ...identity, owner: input.owner,
               runId: input.runId, model: request.model, request: stepRequest }));
         let response: ModelStepResult;
         if (!fresh) {
           if (!step.responseEnc) {
+            if (step.state === 'failed') {
+              const savedCode = await this.journal.stepEventCode(input.owner, input.runId, step.id, 'run_failed');
+              return { status: 'failed', code: savedCode ?? 'MODEL_BAD_REQUEST' };
+            }
             await this.journal.markUnknown(input.owner, input.runId, claim.token, 'MODEL_RECEIPT_UNRESOLVED');
             return { status: 'provider_unknown' };
           }
@@ -177,7 +228,15 @@ export class ResearchRuntimeService {
             return { status: 'provider_unknown' };
           }
           try { response = await this.model.generate(stepRequest, abort.signal); }
-          catch {
+          catch (error) {
+            if (error instanceof ModelStepTransportError && error.kind !== 'transport_unknown') {
+              if (step.budgetId) {
+                await this.ports.dispatch.settle(input.owner, step.budgetId,
+                  { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, true);
+              }
+              await this.journal.failStep(input.owner, input.runId, step.id, claim.token, error.code);
+              return { status: 'failed', code: error.code };
+            }
             await this.journal.markUnknown(input.owner, input.runId, claim.token, 'MODEL_TRANSPORT_UNKNOWN');
             return { status: 'provider_unknown' };
           }
@@ -189,10 +248,33 @@ export class ResearchRuntimeService {
         const action = this.actions(response, request, step.id, limits.maxToolCallsPerStep, priorIds);
         const final = !action.calls.length && !action.errors.length;
         if (final) {
-          try {
-            if (!action.text.trim() || response.finishReason === 'length' || response.finishReason === 'error') throw new Error('MODEL_FINAL_INVALID');
-            await input.validateFinal(action.text, scope);
-          } catch {
+          if (step.state === 'parse_repaired') {
+            const savedReason = await this.journal.stepEventCode(input.owner, input.runId, step.id, 'parse_failed') ?? 'MODEL_FINAL_INVALID';
+            repairsUsed += 1;
+            this.appendFinalRepair(request.messages, action.text, savedReason, Boolean(request.jsonActionMode));
+            run = await this.journal.read(input.owner, input.runId);
+            continue;
+          }
+          let finalInvalidReason: string | null = null;
+          if (!action.text.trim()) finalInvalidReason = 'EMPTY_FINAL_RESPONSE';
+          else if (response.finishReason === 'length') finalInvalidReason = 'FINAL_RESPONSE_TRUNCATED';
+          else if (response.finishReason === 'error') finalInvalidReason = 'FINAL_RESPONSE_ERROR';
+          else {
+            try { await input.validateFinal(action.text, scope); }
+            catch (error) {
+              if (isControlFlowToolAbort(error, abort.signal)) throw error;
+              finalInvalidReason = sanitizeFinalValidationReason(error);
+            }
+          }
+          if (finalInvalidReason !== null) {
+            if (repairsUsed < maxFinalRepairs && index < limits.maxSteps - 1) {
+              await this.journal.recordParse(input.owner, input.runId, step.id, false, finalInvalidReason,
+                { leaseToken: claim.token, parserVersion: 'controlled-loop-v1', repairScheduled: true });
+              repairsUsed += 1;
+              this.appendFinalRepair(request.messages, action.text, finalInvalidReason, Boolean(request.jsonActionMode));
+              run = await this.journal.read(input.owner, input.runId);
+              continue;
+            }
             await this.journal.recordParse(input.owner, input.runId, step.id, false, 'MODEL_FINAL_INVALID',
               { leaseToken: claim.token, parserVersion: 'controlled-loop-v1' });
             return { status: 'failed', code: 'MODEL_FINAL_INVALID' };
@@ -200,6 +282,10 @@ export class ResearchRuntimeService {
         }
         if (step.state !== 'parsed') await this.journal.recordParse(input.owner, input.runId, step.id, true, null,
           { leaseToken: claim.token, parserVersion: 'controlled-loop-v1' });
+        if (forceFinal && !final) {
+          await this.journal.fail(input.owner, input.runId, claim.token, 'RUNTIME_STEP_LIMIT');
+          return { status: 'failed', code: 'RUNTIME_STEP_LIMIT' };
+        }
         this.appendAssistant(request.messages, action.text, action.calls, action.errors, request.catalog);
         [...action.calls.map(call => call.id), ...action.errors.map(error => error.toolCallId)].forEach(id => priorIds.add(id));
         if (final) {
@@ -207,16 +293,25 @@ export class ResearchRuntimeService {
           await this.journal.accept(input.owner, input.runId, claim.token);
           return { status: 'accepted', text: action.text };
         }
-        const reads = action.calls.filter(call => request.catalog.descriptors.find(tool => tool.id === call.toolId)?.effect !== 'external_write');
-        const writes = action.calls.filter(call => !reads.includes(call));
-        try { await this.invocations.assertResolved(input.owner, input.runId, step.id); }
-        catch (error) {
+        let outputs: Map<string, unknown>;
+        try {
+          outputs = await this.invocations.resolveStep(
+            input.owner, input.runId, step.id, action.calls, request.catalog.descriptors, this.ports.tools.receipts,
+          );
+        } catch (error) {
           if (!(error instanceof RuntimeInvocationUnknownError)) throw error;
           await this.journal.markUnknown(input.owner, input.runId, claim.token, 'TOOL_RECEIPT_UNRESOLVED');
           return { status: 'provider_unknown' };
         }
-        const remaining = [...reads];
-        const outputs = new Map<string, unknown>();
+        const batchPlan = planToolBatch(action.calls.map(call => ({
+          toolCallId: call.id,
+          toolId: call.toolId,
+          effect: request.catalog.descriptors.find(tool => tool.id === call.toolId)!.effect,
+        })), [...outputs.keys()]);
+        const reads = action.calls.filter(call => request.catalog.descriptors.find(tool => tool.id === call.toolId)?.effect !== 'external_write');
+        const writes = action.calls.filter(call => !reads.includes(call));
+        const remaining = batchPlan.executable.map(planned => action.calls.find(call => call.id === planned.toolCallId)!);
+        const parkedWrites = batchPlan.parkedWrites.map(planned => action.calls.find(call => call.id === planned.toolCallId)!);
         while (remaining.length) {
           const batch: RuntimeToolCall[] = [], connections = new Set<string>();
           for (const call of remaining) {
@@ -230,15 +325,16 @@ export class ResearchRuntimeService {
             const descriptor = request.catalog.descriptors.find(tool => tool.id === call.toolId)!;
             if (!await this.guard(scope, 'tool', descriptor) || abort.signal.aborted) throw new Error('RUNTIME_STOPPED');
             const saved = await this.invocations.execute({ owner: input.owner, runId: input.runId, stepId: step.id,
-              leaseToken: claim.token, descriptor, call }, async invocationId => {
-              if (!await this.guard(scope, 'tool', descriptor)) throw new Error('RUNTIME_STOPPED');
-              const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(descriptor.timeoutMs)]);
+              leaseToken: claim.token, descriptor, call, abortSignal: abort.signal }, async invocationId => {
+              if (!await this.guard(scope, 'tool', descriptor) || abort.signal.aborted) throw new Error('RUNTIME_STOPPED');
+              const timeoutSignal = AbortSignal.timeout(descriptor.timeoutMs);
+              const signal = AbortSignal.any([abort.signal, timeoutSignal]);
               return Promise.race([
-                this.ports.tools.invoke(descriptor, call.arguments, scope, invocationId, signal),
+                this.ports!.tools.invoke(descriptor, call.arguments, scope, invocationId, signal),
                 new Promise<never>((_resolve, reject) => signal.addEventListener('abort',
-                  () => reject(new Error('RUNTIME_TOOL_TIMEOUT_OR_STOP')), { once: true })),
+                  () => reject(new Error(abort.signal.aborted ? 'RUNTIME_STOPPED' : 'RUNTIME_TOOL_TIMEOUT')), { once: true })),
               ]);
-            }, this.ports.tools.receipts);
+            }, this.ports!.tools.receipts);
             outputs.set(call.id, saved.result);
           }));
           const failure = completed.find(item => item.status === 'rejected');
@@ -255,27 +351,37 @@ export class ResearchRuntimeService {
           const alias = Object.keys(request.catalog.aliases).find(name => request.catalog.aliases[name] === call.toolId)!;
           this.appendResult(request.messages, call.id, alias, outputs.get(call.id));
         }
-        if (writes.length) {
-          for (const call of writes) {
+        if (parkedWrites.length) {
+          for (const call of parkedWrites) {
             const descriptor = request.catalog.descriptors.find(tool => tool.id === call.toolId)!;
             if (!await this.guard(scope, 'tool', descriptor)) return { status: (await this.journal.read(input.owner, input.runId)).state };
           }
-          const approval = await this.ports.approvals.park({ owner: input.owner, runId: input.runId, stepId: step.id,
-            scope, calls: writes, catalog: request.catalog });
+          let approval: Awaited<ReturnType<RuntimeLoopPorts['approvals']['park']>>;
+          try {
+            approval = await this.ports.approvals.park({ owner: input.owner, runId: input.runId, stepId: step.id,
+              scope, calls: parkedWrites, catalog: request.catalog });
+          } catch (error) {
+            if (error instanceof RuntimeInvocationUnknownError) {
+              await this.journal.markUnknown(input.owner, input.runId, claim.token, 'TOOL_RECEIPT_UNRESOLVED');
+              return { status: 'provider_unknown' };
+            }
+            throw error;
+          }
           if (approval.status === 'waiting_approval') {
             await this.journal.parkApproval(input.owner, input.runId, claim.token);
             return { status: 'waiting_approval' };
           }
-          if (approval.results.length !== writes.length
-            || new Set(approval.results.map(item => item.call.id)).size !== writes.length
-            || approval.results.some(item => !writes.some(call => canonicalHash(call) === canonicalHash(item.call)))) {
+          if (approval.results.length !== parkedWrites.length
+            || new Set(approval.results.map(item => item.call.id)).size !== parkedWrites.length
+            || approval.results.some(item => !parkedWrites.some(call => canonicalHash(call) === canonicalHash(item.call)))) {
             await this.journal.fail(input.owner, input.runId, claim.token, 'RUNTIME_APPROVAL_RESULT_INVALID');
             return { status: 'failed', code: 'RUNTIME_APPROVAL_RESULT_INVALID' };
           }
-          for (const item of approval.results) {
-            const alias = Object.keys(request.catalog.aliases).find(name => request.catalog.aliases[name] === item.call.toolId)!;
-            this.appendResult(request.messages, item.call.id, alias, item.result);
-          }
+          for (const item of approval.results) outputs.set(item.call.id, item.result);
+        }
+        for (const call of writes) {
+          const alias = Object.keys(request.catalog.aliases).find(name => request.catalog.aliases[name] === call.toolId)!;
+          this.appendResult(request.messages, call.id, alias, outputs.get(call.id));
         }
         run = await this.journal.read(input.owner, input.runId);
       }

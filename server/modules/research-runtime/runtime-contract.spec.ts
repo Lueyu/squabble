@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   assertDispatchReplay, assertFrozenInputSnapshot, assertRuntimeExecutionPolicy,
-  assertRuntimeTransition, availableBudget, canonicalHash, parseJsonAction,
-  planToolBatch, reviseActionPreview, toAgentToolEnvelope, validateAgentToolDescriptor,
+  assertRuntimeTransition, availableBudget, canonicalHash, compactToolMessageHistory,
+  formatToolArgumentValidationError, isControlFlowToolAbort, parseJsonAction,
+  planToolBatch, reviseActionPreview, toAgentToolEnvelope, toRecoverableToolError, validateAgentToolDescriptor,
 } from './runtime-contract';
 import { descriptor, frozenInput, preview } from './testing/contract-fixtures';
 
@@ -128,6 +129,7 @@ test('unknown tools and invalid arguments return feedback without an invocation'
   ] }), actionContext);
   assert.deepEqual(result.toolCalls, []);
   assert.deepEqual(result.toolResults.map(value => value.error.code), ['UNKNOWN_TOOL', 'INVALID_TOOL_ARGUMENTS']);
+  assert.equal(result.toolResults[1].error.message, 'ticker must be a string');
   assert.deepEqual(result.toolResults.map(value => value.toolCallId), ['unknown-1', 'bad-1']);
 });
 
@@ -183,4 +185,107 @@ test('the envelope leaves unknown business time null and remains readable by old
   assert.equal(envelope.usage, null);
   assert.deepEqual(envelope.data, legacy.data);
   assert.equal(JSON.parse(JSON.stringify(envelope)).provenance.dataAsOf, null);
+});
+
+test('production runtime transitions allow bounded multi-step loops and block illegal jumps', () => {
+  assert.doesNotThrow(() => assertRuntimeTransition('queued', 'running', { event: 'start' }));
+  assert.doesNotThrow(() => assertRuntimeTransition('running', 'running', { event: 'start' }));
+  assert.doesNotThrow(() => assertRuntimeTransition('result_received', 'running', { event: 'start' }));
+  assert.doesNotThrow(() => assertRuntimeTransition('result_received', 'waiting_approval', { event: 'wait_approval' }));
+  assert.doesNotThrow(() => assertRuntimeTransition('waiting_approval', 'running', { event: 'resume' }));
+  assert.doesNotThrow(() => assertRuntimeTransition('running', 'failed', { event: 'fail' }));
+  assert.doesNotThrow(() => assertRuntimeTransition('result_received', 'failed', { event: 'fail' }));
+  assert.doesNotThrow(() => assertRuntimeTransition('running', 'queued', { event: 'expire' }));
+  assert.throws(() => assertRuntimeTransition('provider_unknown', 'failed', { event: 'fail' }), /RUNTIME_TRANSITION_NOT_ALLOWED/);
+  assert.throws(() => assertRuntimeTransition('cancelled', 'running', { event: 'start' }), /RUNTIME_TRANSITION_NOT_ALLOWED/);
+  assert.throws(() => assertRuntimeTransition('queued', 'accepted', { event: 'accept' }), /RUNTIME_TRANSITION_NOT_ALLOWED/);
+});
+
+test('field-level Zod validation extracts path and reason for invalid tool arguments', () => {
+  const tool = {
+    ...descriptor(),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1 },
+        limit: { type: 'integer', minimum: 1, maximum: 10 },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  };
+  const err = formatToolArgumentValidationError(tool, { query: '', limit: 50 });
+  assert.ok(err);
+  assert.match(err.message, /query:/);
+  assert.match(err.message, /limit:/);
+  assert.ok(err.issues.some(issue => issue.path === 'query'));
+  assert.ok(err.issues.some(issue => issue.path === 'limit'));
+  assert.equal(formatToolArgumentValidationError(tool, { query: 'AAPL', limit: 5 }), null);
+});
+
+test('recoverable tool error helper classifies timeouts, unavailable results and fence aborts', () => {
+  const timeout = toRecoverableToolError({ id: 'call-1', toolId: 'quotes' }, { kind: 'thrown', error: new Error('RUNTIME_TOOL_TIMEOUT') });
+  assert.equal(timeout.error.code, 'TOOL_TIMEOUT');
+  assert.equal(timeout.error.retryable, true);
+  assert.ok(timeout.error.hint);
+  const unavailable = toRecoverableToolError({ id: 'call-2', toolId: 'quotes' }, {
+    kind: 'result', value: { status: 'unavailable', errorCode: 'RESEARCH_NO_DATA' },
+  });
+  assert.equal(unavailable.error.code, 'TOOL_UNAVAILABLE');
+  assert.equal(unavailable.error.retryable, false);
+  assert.equal(isControlFlowToolAbort(new Error('RUNTIME_CAPABILITY_REVOKED')), true);
+  assert.equal(isControlFlowToolAbort(new Error('TOOL_DATA_EGRESS_NOT_AUTHORIZED')), true);
+  assert.equal(isControlFlowToolAbort(new Error('UPSTREAM_503')), false);
+});
+
+test('history compaction trims only earlier tool rounds deterministically while keeping frozen input, citations and latest round intact', () => {
+  const messages = [
+    { role: 'system', content: 'Frozen owner input (complete holdings and cash):\n{"holdings":[{"ticker":"AAPL","shares":"100"}]}' },
+    { role: 'user', content: 'Analyze AAPL filings.' },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'old-call', toolName: 'filing_read', input: { ticker: 'AAPL' } }] },
+    {
+      role: 'tool',
+      content: [{
+        type: 'tool-result',
+        toolCallId: 'old-call',
+        toolName: 'filing_read',
+        output: {
+          type: 'text',
+          value: JSON.stringify({
+            status: 'succeeded',
+            asOf: '2026-11-11T00:00:00Z',
+            sources: [{ title: '10-K', fetchedAt: '2026-11-11T00:00:00Z' }],
+            datasetVersionId: 'ds-v1',
+            data: {
+              evidenceId: 'ev-old-1',
+              libraryReferences: [{ sourceId: 'src-1', versionId: 'ver-1' }],
+              excerpt: 'LONG_FILING_BODY_'.repeat(400),
+            },
+          }),
+        },
+      }],
+    },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'latest-call', toolName: 'quote_read', input: { ticker: 'AAPL' } }] },
+    {
+      role: 'tool',
+      content: [{
+        type: 'tool-result',
+        toolCallId: 'latest-call',
+        toolName: 'quote_read',
+        output: { type: 'text', value: JSON.stringify({ status: 'succeeded', data: { evidenceId: 'ev-latest', note: 'LATEST_UNTOUCHED_MARKER' } }) },
+      }],
+    },
+  ];
+  const once = compactToolMessageHistory(messages, 4_096);
+  const twice = compactToolMessageHistory(messages, 4_096);
+  assert.equal(canonicalHash(once), canonicalHash(twice));
+  assert.equal(once[0].content, messages[0].content);
+  assert.match(JSON.stringify(once[5]), /LATEST_UNTOUCHED_MARKER/);
+  const oldPayload = JSON.parse((once[3].content as Array<{ output: { value: string } }>)[0].output.value);
+  assert.equal(oldPayload.compacted, true);
+  assert.equal(oldPayload.truncated, true);
+  assert.equal(oldPayload.data.evidenceId, 'ev-old-1');
+  assert.deepEqual(oldPayload.references.versionIds, ['ver-1']);
+  assert.deepEqual(oldPayload.references.datasetVersionIds, ['ds-v1']);
+  assert.ok(oldPayload.data.summary.length <= 1_200);
 });
