@@ -37,6 +37,7 @@ is needed for local Docker.
 ## Read and contribute · 阅读代码与参与开发
 
 - [代码阅读指南（中文）](code-reading.zh-CN.md): follow the current journey, module responsibilities, design tradeoffs and future work.
+- [Wave 0 tutorial pack](tutorials/index.html): five illustrated lessons on the migration ledger, MCP authorization, retrieval authorization, structured logging and the core flows, plus [STUDY_GUIDE.md](STUDY_GUIDE.md) and a [CareerPilot question bank](tutorials/careerpilot-qa.md) for audio review. 第 0 波五讲图文教程、学习指南与可导入资料库的问答稿。
 - [Development](development.md): source setup, current commands and disposable database prerequisites.
 - [Architecture](architecture.md): five maintained flows and current versus retained boundaries.
 - [Portfolio workspace design](portfolio-workspace-design.md), [implementation plan](portfolio-workspace-plan.md) and [validation record](portfolio-workspace-validation.md): reviewed screens, account contracts and delivery checks.
