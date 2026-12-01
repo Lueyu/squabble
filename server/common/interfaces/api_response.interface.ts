@@ -27,6 +27,12 @@ export interface ApiErrorResponse {
     retryable?: boolean;
     /** Unix-millisecond timestamp of when the error occurred. */
     timestamp?: number;
+    /**
+     * Trace id of the failing request, matching the `trace_id` on the server's
+     * log lines. Safe to show to a user: it identifies the request, not the
+     * data behind it.
+     */
+    traceId?: string;
   };
 }
 

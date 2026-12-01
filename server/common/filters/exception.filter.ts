@@ -18,6 +18,7 @@ import { BusinessException } from '../interfaces/exception.interface';
 import { HTTP_STATUS_TO_RESPONSE_CODE_MAP, ResponseCode } from '../constants/api_response_code';
 import { ApiErrorResponse } from '../interfaces/api_response.interface';
 import { BudgetExceededException } from '../../modules/llm-budget/llm-budget.rules';
+import { TRACE_HEADER } from '../platform/logging';
 import { safeTeamErrorResponse, safeStandardHttpDetails } from './team-error-response';
 
 /**
@@ -41,6 +42,14 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     if (response.headersSent) {
       return;
     }
+
+    // `pino-http` stamped the request id on the response header; repeating it in
+    // the body lets a user quote one value that matches the server's log lines.
+    // Test doubles may stub only the members they exercise, so treat a missing
+    // reader as "no trace id" instead of failing the error path itself.
+    const readHeader = (response as { getHeader?: (name: string) => unknown }).getHeader;
+    const traceId = typeof readHeader === 'function' ? readHeader.call(response, TRACE_HEADER) : undefined;
+    const traceField = typeof traceId === 'string' ? { traceId } : {};
 
     let errorResponse: Omit<ApiErrorResponse, 'httpStatus'>;
     let httpStatus: HttpStatus;
@@ -112,6 +121,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       };
     }
 
-    response.status(httpStatus).json(errorResponse);
+    // Every branch above builds its own payload; attach the trace id once here
+    // so no error path can forget it.
+    response.status(httpStatus).json({ error: { ...errorResponse.error, ...traceField } });
   }
 }

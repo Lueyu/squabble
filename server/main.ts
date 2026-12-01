@@ -8,14 +8,16 @@
  * rendered by the view controller from `dist/client`.
  */
 import { NestFactory } from '@nestjs/core';
-import { Logger } from '@nestjs/common';
 import { join } from 'path';
 import { __express as hbsExpressEngine } from 'hbs';
+import { Logger } from 'nestjs-pino';
+import { ClsService } from 'nestjs-cls';
 
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { RequestHandler } from 'express';
 import { importBodyParsers } from './modules/import/screenshot-body-parser';
 import { AppModule } from './app.module';
+import { createLogger, registerTraceStore } from './common/platform/logging';
 import { staticAssets } from './common/platform/static-assets.middleware';
 import { isLocalWorkspaceMode, localWorkspaceRequestGuard, validateLocalWorkspaceConfig } from './modules/auth/local-workspace';
 
@@ -30,10 +32,30 @@ import { isLocalWorkspaceMode, localWorkspaceRequestGuard, validateLocalWorkspac
  */
 async function bootstrap() {
   validateLocalWorkspaceConfig();
+  const crashLogger = createLogger('process');
+  // A rejected promise or an uncaught throw used to kill the process with only
+  // Node's default handler, which writes an unstructured line the log pipeline
+  // cannot index. Record the actual error first, then keep the default
+  // behaviour: an unknown state after a throw is not safe to serve.
+  process.on('unhandledRejection', (reason) => {
+    crashLogger.fatal({ err: reason }, 'unhandled promise rejection');
+    process.exitCode = 1;
+  });
+  process.on('uncaughtException', (error) => {
+    crashLogger.fatal({ err: error }, 'uncaught exception');
+    process.exit(1);
+  });
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     abortOnError: process.env.NODE_ENV !== 'development',
     bodyParser: false,
+    // Every framework line goes through the same pino sink as application
+    // logs, so startup, request and shutdown records share one format.
+    bufferLogs: true,
   });
+  app.useLogger(app.get(Logger));
+  // The logger mixin reads the trace id from this store, so register it before
+  // any request is served.
+  registerTraceStore(app.get(ClsService));
   app.enableShutdownHooks();
   if (process.env.TRUST_PROXY === 'true') app.set('trust proxy', 1);
 
@@ -55,7 +77,7 @@ async function bootstrap() {
   // Serve the built SPA bundle (hashed assets, favicon, logo) from dist/client.
   app.use(staticAssets(join(process.cwd(), 'dist/client')));
 
-  const logger = new Logger('Bootstrap');
+  const logger = createLogger('bootstrap');
   const host = process.env.SERVER_HOST || '0.0.0.0';
   const port = Number(process.env.SERVER_PORT || '3000');
 
@@ -67,8 +89,8 @@ async function bootstrap() {
   app.engine('html', hbsExpressEngine);
 
   await app.listen(port, host);
-  logger.log(`Squabble server running on ${host}:${port}`);
-  logger.log(`API endpoints ready at http://${host}:${port}/api`);
+  logger.info({ host, port }, 'Squabble server listening');
+  logger.info({ baseUrl: `http://${host}:${port}/api` }, 'API endpoints ready');
 }
 
 bootstrap();

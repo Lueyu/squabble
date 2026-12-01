@@ -49,6 +49,19 @@ Squabble 用同一套 React 客户端和 NestJS API 提供 Web 和 Electron 桌�
 
 服务端负责工具授权、预算和结果可见性。具体部署决定哪些 worker 可用。 [工具架构与配置](./agent-tooling.md) · [沙箱 broker](../workers/sandbox/README.md)
 
+## 日志与排障
+
+服务端输出 pino JSON 日志，每条记录都带 `service`、`level`、`time` 和 `msg`。一次 HTTP 请求的全部日志共享同一个 `trace_id`：`pino-http` 为每个请求生成 id，调用方带 `x-request-id` 且格式合法时直接沿用；该 id 同时写进响应头，出错时还会出现在错误响应体的 `error.traceId` 里。因此用户报错时只需提供这一个值，就能在日志里 `grep` 出完整链路。
+
+后台任务（调度 tick、同步租约、研究重试）没有请求可继承，用 `runWithTrace` 单独开一个 id，同一个任务内的日志因此也能串起来。 [日志配置](../server/common/platform/logging.ts)
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `LOG_LEVEL` | 日志级别，缺省为 `info`；测试环境缺省为 `silent` |
+| `LOG_PRETTY` | 开发环境默认输出可读单行，设为 `false` 恢复 JSON |
+
+`password`、`token`、`apiKey`、`secret`、`credential` 以及 `authorization`/`cookie` 请求头在写入前统一脱敏为 `[redacted]`。进程级 `unhandledRejection` 与 `uncaughtException` 会先记一条 `fatal` 日志再退出，不再只留 Node 默认的纯文本行。`/metrics` 与 OTel 链路导出属于后续可观测性波次，本阶段未包含。
+
 ## 开发入口
 
 在仓库根目录运行 `npm run lint`、`npm run build`、`npm run test:client` 和 `npm run test:server`。用 `npm run test:architecture` 检查模块依赖方向，用 `npm run test:wiring` 检查编译后的 Nest 依赖装配。 [贡献指南](../CONTRIBUTING.md) · [文档索引](./README.md)

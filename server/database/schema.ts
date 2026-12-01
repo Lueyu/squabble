@@ -760,6 +760,8 @@ export const paperOrders = pgTable("paper_orders", {
   filledAt: customTimestamptz("filled_at", { precision: 3 }),
   sessionId: uuid("session_id"),
   agentName: varchar("agent_name", { length: 64 }),
+  /** Client-supplied retry key; unique per owner when present (migration 72). */
+  idempotencyKey: varchar("idempotency_key", { length: 128 }),
   createdAt: customTimestamptz("created_at", { precision: 3 }).default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 export const paperOrdersTable = paperOrders;

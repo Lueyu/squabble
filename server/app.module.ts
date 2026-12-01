@@ -14,6 +14,7 @@ import { Module } from '@nestjs/common';
 
 import { GlobalExceptionFilter } from './common/filters/exception.filter';
 import { DatabaseModule } from './common/platform/database.provider';
+import { loggingModules } from './common/platform/logging';
 import { AuthModule } from './modules/auth/auth.module';
 import { ViewModule } from './modules/view/view.module';
 import { HoldingsModule } from './modules/holdings/holdings.module';
@@ -57,6 +58,10 @@ import { A2aAgentsModule } from './modules/a2a-agents/a2a-agents.module';
  */
 @Module({
   imports: [
+    // Structured JSON logs with a per-request trace id, plus the CLS context
+    // that background work reuses. Must come first so the logger is available
+    // to every module initialized after it.
+    ...loggingModules(),
     // First-party platform layer: Drizzle database + JWT auth guard.
     DatabaseModule,
     AuthModule,
