@@ -188,10 +188,18 @@ export function loadMigrations(
   });
 }
 
-/** True when the base schema tables are present in the current schema. */
+/**
+ * True when the base schema tables are present in the current schema.
+ *
+ * `agent_audit_log` is the first table `01_schema.sql` creates and every
+ * install carries it, whereas later tables (`investment_policies`) arrived in
+ * files this runner also replays. Probing a first-table marker keeps a
+ * database that predates those later files from being mistaken for an empty
+ * one, which would replay the base schema on top of existing tables.
+ */
 async function hasBaseSchema(sql: Sql): Promise<boolean> {
   const rows = await sql<{ present: boolean }[]>`
-    SELECT to_regclass('investment_policies') IS NOT NULL AS present
+    SELECT to_regclass('agent_audit_log') IS NOT NULL AS present
   `;
   return rows[0]?.present === true;
 }
@@ -212,10 +220,13 @@ async function ensureLedger(sql: Sql): Promise<void> {
 /**
  * Apply pending migrations at most once, under an advisory lock.
  *
- * A database with existing business tables but an empty ledger is treated as
- * a legacy install: every registered migration is recorded as adopted without
- * executing it, because the old build already replayed all of them. A truly
- * empty database executes each file in order and records it.
+ * A database with existing business tables and no ledger rows at all is
+ * treated as a legacy install: every registered migration is recorded as
+ * adopted without executing it, because the old build already replayed all of
+ * them. A database that has the base schema but no registry progress (the
+ * Docker first-boot shape) only skips the base schema and then applies every
+ * pending file. A truly empty database executes each file in order and
+ * records it.
  */
 export async function runStartupMigrations(
   sql: Sql,
@@ -235,7 +246,15 @@ export async function runStartupMigrations(
     `;
     const byName = new Map(recorded.map((row) => [row.name, row.checksum]));
 
-    const legacySchema = byName.size === 0 && (await hasBaseSchema(sql));
+    // A ledger with no row at all is a database that predates this registry:
+    // the old build replayed every file on each boot, so adoption can record
+    // progress without executing anything. A ledger that only holds the seed
+    // row is different: `02_migration_ledger.sql` runs before the seeded
+    // schema files on a brand-new Docker volume, so that shape means the base
+    // schema is present while the registry files have not run yet. Adoption
+    // would silently skip them, so such a database only skips the base schema
+    // and then applies every pending file.
+    const legacySchema = recorded.length === 0 && (await hasBaseSchema(sql));
     if (legacySchema) {
       return await adoptLegacy(sql, migrations, appliedBy, now);
     }
