@@ -24,7 +24,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Sql } from 'postgres';
+import type { ReservedSql, Sql } from 'postgres';
 
 /** Ledger table shared with the pre-existing `03_agent_builder.sql` bookkeeping. */
 export const MIGRATION_LEDGER = 'squabble_migrations';
@@ -34,7 +34,7 @@ export const MIGRATION_LEDGER = 'squabble_migrations';
  * process uses the same value; it is deliberately not derived from the database
  * name so pooled connections from one deployment agree.
  */
-const MIGRATION_LOCK_KEY = 8_942_117_320_554_001;
+export const MIGRATION_LOCK_KEY = 8_942_117_320_554_001;
 
 /**
  * The single ledger row written by `03_agent_builder.sql` and
@@ -174,9 +174,36 @@ function defaultDirectory(): string {
   return resolve(process.cwd(), 'scripts/db');
 }
 
-/** sha256 of the file content, stored so drift is detectable. */
+/**
+ * sha256 of the LF-normalised file content, stored so drift is detectable
+ * without false positives between Windows CRLF checkouts and Linux containers.
+ */
 export function checksumOf(sql: string): string {
-  return createHash('sha256').update(sql, 'utf8').digest('hex');
+  return createHash('sha256')
+    .update(sql.replace(/\r\n/gu, '\n'), 'utf8')
+    .digest('hex');
+}
+
+/**
+ * Run `work` inside an explicit transaction on a reserved physical connection.
+ *
+ * `postgres@3.4.5` omits `.begin()` on the runtime `ReservedSql` wrapper, and
+ * calling `sql.begin()` on the pool would deadlock a `max: 1` pool whose single
+ * connection is already held by `sql.reserve()`.
+ */
+async function inReservedTransaction<T>(
+  conn: ReservedSql,
+  work: (tx: ReservedSql) => Promise<T>,
+): Promise<T> {
+  await conn.unsafe('BEGIN');
+  try {
+    const result = await work(conn);
+    await conn.unsafe('COMMIT');
+    return result;
+  } catch (error) {
+    await conn.unsafe('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Read and hash every registered migration, failing fast on a missing file. */
@@ -238,12 +265,15 @@ export async function runStartupMigrations(
   const now = options.now ?? (() => new Date());
   const migrations = loadMigrations(options.directory);
 
-  await sql`SELECT pg_advisory_lock(${MIGRATION_LOCK_KEY})`;
+  const reserved = await sql.reserve();
+  let locked = false;
   try {
-    await ensureLedger(sql);
+    await reserved`SELECT pg_advisory_lock(${MIGRATION_LOCK_KEY})`;
+    locked = true;
+    await ensureLedger(reserved);
 
-    const recorded = await sql<{ name: string; checksum: string | null }[]>`
-      SELECT name, checksum FROM ${sql(MIGRATION_LEDGER)}
+    const recorded = await reserved<{ name: string; checksum: string | null }[]>`
+      SELECT name, checksum FROM ${reserved(MIGRATION_LEDGER)}
     `;
     const byName = new Map(recorded.map((row) => [row.name, row.checksum]));
 
@@ -255,11 +285,11 @@ export async function runStartupMigrations(
     // schema is present while the registry files have not run yet. Adoption
     // would silently skip them, so such a database only skips the base schema
     // and then applies every pending file.
-    const legacySchema = recorded.length === 0 && (await hasBaseSchema(sql));
+    const legacySchema = recorded.length === 0 && (await hasBaseSchema(reserved));
     if (legacySchema) {
-      return await adoptLegacy(sql, migrations, appliedBy, now);
+      return await adoptLegacy(reserved, migrations, appliedBy, now);
     }
-    if (!(await hasBaseSchema(sql))) {
+    if (!(await hasBaseSchema(reserved))) {
       // A brand-new database: create the base schema first, then the
       // incremental files that build on it.
       const basePath = resolve(
@@ -268,7 +298,7 @@ export async function runStartupMigrations(
       );
       const baseSql = readFileSync(basePath, 'utf8');
       const startedAt = Date.now();
-      await sql.begin(async (tx) => {
+      await inReservedTransaction(reserved, async (tx) => {
         await tx.unsafe(baseSql);
         await tx`
           INSERT INTO ${tx(MIGRATION_LEDGER)} (name, checksum, applied_by, duration_ms, applied_at)
@@ -293,8 +323,8 @@ export async function runStartupMigrations(
         }
         if (known === null) {
           // Adopted before checksums existed: record the current content once.
-          await sql`
-            UPDATE ${sql(MIGRATION_LEDGER)} SET checksum = ${migration.checksum}
+          await reserved`
+            UPDATE ${reserved(MIGRATION_LEDGER)} SET checksum = ${migration.checksum}
             WHERE name = ${migration.name} AND checksum IS NULL
           `;
         }
@@ -302,7 +332,7 @@ export async function runStartupMigrations(
         continue;
       }
       const startedAt = Date.now();
-      await sql.begin(async (tx) => {
+      await inReservedTransaction(reserved, async (tx) => {
         await tx.unsafe(migration.sql);
         await tx`
           INSERT INTO ${tx(MIGRATION_LEDGER)} (name, checksum, applied_by, duration_ms, applied_at)
@@ -315,7 +345,13 @@ export async function runStartupMigrations(
     }
     return { applied, adopted: [], skipped };
   } finally {
-    await sql`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`;
+    try {
+      if (locked) {
+        await reserved`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`;
+      }
+    } finally {
+      reserved.release();
+    }
   }
 }
 
@@ -328,13 +364,13 @@ export async function runStartupMigrations(
  * never run a second time.
  */
 async function adoptLegacy(
-  sql: Sql,
+  conn: ReservedSql,
   migrations: LoadedMigration[],
   appliedBy: string | null,
   now: () => Date,
 ): Promise<MigrationResult> {
   const adopted = migrations.map((migration) => migration.name);
-  await sql.begin(async (tx) => {
+  await inReservedTransaction(conn, async (tx) => {
     for (const name of LEGACY_LEDGER_ROWS) {
       await tx`
         INSERT INTO ${tx(MIGRATION_LEDGER)} (name, checksum, applied_by, applied_at)

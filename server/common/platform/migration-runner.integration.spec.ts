@@ -8,13 +8,14 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import postgres from 'postgres';
 import {
   BASE_SCHEMA,
   MIGRATION_LEDGER,
+  MIGRATION_LOCK_KEY,
   MigrationDriftError,
   checksumOf,
   loadMigrations,
@@ -304,3 +305,103 @@ test('incremental upgrade matches a fresh install', { skip }, async () => {
     await dropSchema(upgraded.client, upgraded.name);
   }
 });
+
+test(
+  'concurrent starts on max:10 and max:1 pools release the session advisory lock cleanly',
+  { skip },
+  async () => {
+    const { client, name } = await isolatedSchema();
+    const notices: string[] = [];
+    const pooled = postgres(url as string, {
+      max: 10,
+      connection: { search_path: name },
+      onnotice: (notice) => {
+        if (notice.message) notices.push(notice.message);
+      },
+    });
+    const single = postgres(url as string, {
+      max: 1,
+      connection: { search_path: name },
+      onnotice: (notice) => {
+        if (notice.message) notices.push(notice.message);
+      },
+    });
+    try {
+      const results = await Promise.all([
+        runStartupMigrations(pooled, { appliedBy: 'pool-1' }),
+        runStartupMigrations(pooled, { appliedBy: 'pool-2' }),
+        runStartupMigrations(pooled, { appliedBy: 'pool-3' }),
+        runStartupMigrations(single, { appliedBy: 'single-1' }),
+      ]);
+      const applied = results.flatMap((result) => result.applied);
+      assert.deepEqual(
+        [...applied].sort(),
+        [...STARTUP_MIGRATIONS].sort(),
+        'all pending migrations run once across pooled starters',
+      );
+      const lockObjId = Number(BigInt(MIGRATION_LOCK_KEY) & 0xffffffffn);
+      const locks = await pooled<{ held: number }[]>`
+        SELECT count(*)::int AS held
+        FROM pg_locks
+        WHERE locktype = 'advisory'
+          AND objsubid = 1
+          AND objid = ${lockObjId}::oid
+      `;
+      assert.equal(
+        locks[0].held,
+        0,
+        'advisory lock count on objid must be 0 once pooled runs return',
+      );
+      assert.equal(
+        notices.some((msg) => msg.includes("you don't own a lock")),
+        false,
+        'unlock must run on the exact reserved connection that acquired the lock',
+      );
+    } finally {
+      await single.end();
+      await pooled.end();
+      await dropSchema(client, name);
+    }
+  },
+);
+
+test(
+  'CRLF and LF line endings compute identical checksums without false drift',
+  { skip },
+  async () => {
+    const sampleLf = 'SELECT 1;\n-- line two\n';
+    const sampleCrlf = 'SELECT 1;\r\n-- line two\r\n';
+    assert.equal(checksumOf(sampleCrlf), checksumOf(sampleLf));
+
+    const { client, name } = await isolatedSchema();
+    const lfDir = mkdtempSync(join(tmpdir(), 'squabble-migrations-lf-'));
+    const crlfDir = mkdtempSync(join(tmpdir(), 'squabble-migrations-crlf-'));
+    try {
+      const baseNormalized = schemaSql.replace(/\r\n/gu, '\n');
+      writeFileSync(join(lfDir, BASE_SCHEMA), baseNormalized);
+      writeFileSync(
+        join(crlfDir, BASE_SCHEMA),
+        baseNormalized.replace(/\n/gu, '\r\n'),
+      );
+      for (const migration of loadMigrations(dbDir)) {
+        const normalized = migration.sql.replace(/\r\n/gu, '\n');
+        writeFileSync(join(lfDir, migration.name), normalized);
+        writeFileSync(
+          join(crlfDir, migration.name),
+          normalized.replace(/\n/gu, '\r\n'),
+        );
+      }
+
+      const first = await runStartupMigrations(client, { directory: lfDir });
+      assert.deepEqual(first.applied, [...STARTUP_MIGRATIONS]);
+
+      const second = await runStartupMigrations(client, { directory: crlfDir });
+      assert.deepEqual(second.applied, []);
+      assert.deepEqual(second.skipped, [...STARTUP_MIGRATIONS]);
+    } finally {
+      rmSync(lfDir, { recursive: true, force: true });
+      rmSync(crlfDir, { recursive: true, force: true });
+      await dropSchema(client, name);
+    }
+  },
+);

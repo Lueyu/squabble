@@ -36,7 +36,7 @@
     "test:wiring": "npm run build:server && node scripts/check-module-wiring.cjs",
     "test:team-acceptance": "node scripts/team-acceptance/run.cjs",
     "test:architecture": "node --test scripts/module-boundaries.spec.cjs",
-    "test:context": "node --test scripts/squabble-context.spec.cjs",
+    "test:context": "node --test scripts/squabble-context.spec.cjs scripts/export-ops-report.spec.cjs",
     "check:context": "node .agents/skills/squabble-contributor/scripts/check-context.cjs --repo .",
     "test:bundle": "node --test deploy/*.spec.cjs workers/sandbox/*.spec.cjs",
     "ui:fixture": "node scripts/ui-probe/fixture-server.cjs",

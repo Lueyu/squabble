@@ -19,4 +19,5 @@ export const sourceList = z.object({ offset: z.coerce.number().int().min(0).max(
   limit: z.coerce.number().int().min(1).max(100).default(50), kind: z.enum(dataLibraryKinds).optional(),
   format: z.enum(dataLibraryFormats).optional(), query: z.string().trim().max(200).optional(), q: z.string().trim().max(200).optional() }).strict();
 export const searchRequest = z.object({ query: z.string().trim().min(1).max(200),
-  limit: z.number().int().min(1).max(10).default(6), sourceIds: z.array(sourceId).max(30).optional() }).strict();
+  limit: z.number().int().min(1).max(10).default(6), sourceIds: z.array(sourceId).max(30).optional(),
+  asOf: z.string().trim().min(1).max(64).refine(v => !Number.isNaN(Date.parse(v)), 'Invalid asOf').optional() }).strict();

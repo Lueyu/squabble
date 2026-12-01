@@ -22,6 +22,7 @@ import { copyTeamExecutionLinks } from '../../database/team-execution-links';
  */
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -120,6 +121,31 @@ interface RiskCheck {
   feeUsd?: number;
   cashAmountUsd?: number;
   executionModel?: { version: string; feeBps: number; slippageBps: number };
+}
+
+/** True when Drizzle or postgres.js surfaces a PostgreSQL unique_violation (23505). */
+function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if ('code' in error && (error as { code?: unknown }).code === '23505') return true;
+  const cause = 'cause' in error ? (error as { cause?: unknown }).cause : undefined;
+  return Boolean(cause && typeof cause === 'object' && 'code' in cause && (cause as { code?: unknown }).code === '23505');
+}
+
+/** Verify a stored idempotent order matches every core parameter of the retry. */
+function assertIdempotentOrderMatches(
+  replayed: typeof paperOrders.$inferSelect,
+  accountId: string,
+  dto: CreatePaperOrderDto,
+): void {
+  const matches =
+    replayed.accountId === accountId
+    && replayed.ticker === dto.ticker
+    && replayed.side === dto.side
+    && Number(replayed.quantity) === dto.quantity
+    && replayed.orderType === dto.orderType;
+  if (!matches) {
+    throw new ConflictException('Idempotency key already used with different order parameters');
+  }
 }
 
 @Injectable()
@@ -325,6 +351,7 @@ export class PaperTradingService {
     if (dto.side !== 'buy' && dto.side !== 'sell') {
       throw new BadRequestException('Side must be buy or sell');
     }
+    dto = { ...dto, quantity, orderType: dto.orderType ?? 'market' };
 
     if (!this.tradingMarket) throw new BadRequestException('Validated market service unavailable / 无法获取近期报价');
     const strategySnapshot = await this.tradingMarket.getSnapshot(dto.ticker, new Date(), true);
@@ -361,20 +388,27 @@ export class PaperTradingService {
     try { dayStart = await this.dayStartEquity(userId, initialAccount.id, initialAccount.initialCash); }
     catch (error) { if (dto.side === 'buy') throw error; }
 
-    const committed = await this.db.transaction(async (tx) => {
-      await lockMemoryOwner(tx, userId);
-      const [lockedAccount] = await tx.select().from(paperAccounts)
-        .where(and(eq(paperAccounts.id, initialAccount.id), eq(paperAccounts.owner, userId)))
-        .for('update');
-      if (!lockedAccount || !lockedAccount.isActive || (expectedAccountId && lockedAccount.id !== expectedAccountId)) throw new BadRequestException('Paper account changed during execution');
-      // Idempotent retry: a client whose response was lost resends the same key.
-      // Replaying the stored order (including risk rejections) keeps the ledger
-      // single-entry without re-running risk gates or notifications.
-      if (retryKey) {
-        const [replayed] = await tx.select().from(paperOrders)
-          .where(and(eq(paperOrders.owner, userId), eq(paperOrders.idempotencyKey, retryKey)));
-        if (replayed) return { order: replayed, replay: true as const };
-      }
+    let committed:
+      | { order: typeof paperOrders.$inferSelect; replay: true }
+      | { memoryBlock: string }
+      | { order: typeof paperOrders.$inferSelect; notification: NotificationPayload | null };
+    try {
+      committed = await this.db.transaction(async (tx) => {
+        await lockMemoryOwner(tx, userId);
+        // Check (owner, retryKey) before assuming the key belongs to this account,
+        // so cross-account reuse raises ConflictException instead of hitting 23505.
+        const [existingByKey] = retryKey
+          ? await tx.select().from(paperOrders)
+              .where(and(eq(paperOrders.owner, userId), eq(paperOrders.idempotencyKey, retryKey)))
+          : [];
+        const [lockedAccount] = await tx.select().from(paperAccounts)
+          .where(and(eq(paperAccounts.id, initialAccount.id), eq(paperAccounts.owner, userId)))
+          .for('update');
+        if (!lockedAccount || !lockedAccount.isActive || (expectedAccountId && lockedAccount.id !== expectedAccountId)) throw new BadRequestException('Paper account changed during execution');
+        if (existingByKey) {
+          assertIdempotentOrderMatches(existingByKey, lockedAccount.id, dto);
+          return { order: existingByKey, replay: true as const };
+        }
       if (!strategySignalId) {
         const investment = await investmentExecutionFence(tx, userId, lockedAccount.id, { ticker: dto.ticker, side: dto.side, market: price.market }, source);
         if (investment.block) return { memoryBlock: investment.block };
@@ -858,7 +892,18 @@ export class PaperTradingService {
           + (realizedPl !== null ? `，已实现盈亏 ${realizedPl >= 0 ? '+' : ''}${realizedPl.toFixed(2)} USD` : '')
           + (source === 'agent' ? '\n来源：AI 盯盘代理' : '\n来源：手动下单'),
       } as NotificationPayload };
-    });
+      });
+    } catch (error) {
+      if (retryKey && isUniqueViolation(error)) {
+        const [replayed] = await this.db.select().from(paperOrders)
+          .where(and(eq(paperOrders.owner, userId), eq(paperOrders.idempotencyKey, retryKey)));
+        if (replayed) {
+          assertIdempotentOrderMatches(replayed, initialAccount.id, dto);
+          return this.mapOrder(replayed);
+        }
+      }
+      throw error;
+    }
     if ('memoryBlock' in committed) throw new BadRequestException(committed.memoryBlock);
     // A replayed retry already notified on its first attempt.
     if ('replay' in committed) return this.mapOrder(committed.order);

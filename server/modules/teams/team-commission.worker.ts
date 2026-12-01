@@ -1,4 +1,5 @@
 import { Injectable, Logger, type OnModuleInit, type OnModuleDestroy } from '@nestjs/common';
+import { currentTraceId, withTraceContext } from '../../common/platform';
 import { and, eq, sql, inArray } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { teamCommissions, teamCommissionJobs, teamResearchLinks } from '../../database/teams.schema';
@@ -32,18 +33,23 @@ export class TeamCommissionWorker implements OnModuleInit, OnModuleDestroy {
         if (this.busy || this.closed)
             return;
         this.busy = true;
-        try {
-            await this.runOnce();
-            await this.projectActive();
-        }
-        catch (error) {
-            this.logger.error(error instanceof Error ? error.message : 'Team worker failed');
-        }
-        finally {
-            this.busy = false;
-        }
+        return withTraceContext(async () => {
+            try {
+                await this.runOnce();
+                await this.projectActive();
+            }
+            catch (error) {
+                this.logger.error(error instanceof Error ? error.message : 'Team worker failed');
+            }
+            finally {
+                this.busy = false;
+            }
+        });
     }
     async runOnce(): Promise<void> {
+        if (!currentTraceId()) {
+            return withTraceContext(() => this.runOnce());
+        }
         const expired = await this.store.db.select().from(teamCommissionJobs).where(and(eq(teamCommissionJobs.state, 'claimed'), sql `${teamCommissionJobs.leaseUntil}<now()`, inArray(teamCommissionJobs.kind, ['start', 'recover', 'cancel'])));
         for (const stale of expired)
             await this.store.db.update(teamCommissions).set({ state: 'uncertain', lastError: { code: 'TEAM_EXECUTION_UNCERTAIN' }, updatedAt: new Date() }).where(and(eq(teamCommissions.id, stale.commissionId), sql `${teamCommissions.state} NOT IN ('completed','cancelled')`));

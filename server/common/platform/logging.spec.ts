@@ -12,15 +12,18 @@ import { test } from 'node:test';
 import { Writable } from 'node:stream';
 import { pino } from 'pino';
 import { ClsServiceManager } from 'nestjs-cls';
+import { EventEmitter } from 'node:events';
 import {
   baseLoggerOptions,
-  createLogger,
+  currentTraceId,
   loggerModuleParams,
+  registerProcessErrorHandlers,
   registerTraceStore,
   resolveLogLevel,
   runWithTrace,
   shouldPrettyPrint,
   TRACE_HEADER,
+  withTraceContext,
 } from './logging';
 
 /** Collects log lines as parsed JSON. */
@@ -98,4 +101,88 @@ test('the request logger reuses a supplied id and mints one otherwise', () => {
   const minted = genReqId({ headers: { [TRACE_HEADER]: 'x' } }, response);
   assert.notEqual(minted, 'x');
   assert.match(minted, /^[0-9a-f-]{36}$/u);
+});
+
+test('withTraceContext attaches trace_id without ClsService DI and yields to an active CLS scope', async () => {
+  registerTraceStore(undefined);
+  const { lines, stream } = sink();
+  const logger = pino({ ...baseLoggerOptions({ LOG_LEVEL: 'info' }), name: 'scheduler' }, stream);
+
+  assert.equal(currentTraceId(), undefined);
+  await Promise.all([
+    withTraceContext(async () => {
+      logger.info('job-a-1');
+      await Promise.resolve();
+      assert.equal(currentTraceId(), 'bg-trace-a');
+      logger.info('job-a-2');
+    }, 'bg-trace-a'),
+    withTraceContext(async () => {
+      logger.info('job-b-1');
+      await Promise.resolve();
+      assert.equal(currentTraceId(), 'bg-trace-b');
+      logger.info('job-b-2');
+    }, 'bg-trace-b'),
+  ]);
+  assert.equal(currentTraceId(), undefined);
+
+  const byMsg = new Map(lines.map(line => [line.msg, line.trace_id]));
+  assert.equal(byMsg.get('job-a-1'), 'bg-trace-a');
+  assert.equal(byMsg.get('job-a-2'), 'bg-trace-a');
+  assert.equal(byMsg.get('job-b-1'), 'bg-trace-b');
+  assert.equal(byMsg.get('job-b-2'), 'bg-trace-b');
+
+  // When ClsService is registered and active, CLS takes precedence; outside CLS, fallback still works.
+  const cls = ClsServiceManager.getClsService();
+  registerTraceStore(cls);
+  await withTraceContext(async () => {
+    assert.equal(currentTraceId(), 'fallback-outer');
+    await runWithTrace(cls, async () => {
+      assert.equal(currentTraceId(), 'cls-inner');
+    }, 'cls-inner');
+    assert.equal(currentTraceId(), 'fallback-outer');
+  }, 'fallback-outer');
+});
+
+test('registerProcessErrorHandlers logs fatal, flushes and exits(1) on unhandledRejection and uncaughtException', () => {
+  const { lines, stream } = sink();
+  const events: string[] = [];
+  const rawLogger = pino({ ...baseLoggerOptions({ LOG_LEVEL: 'info' }), name: 'process' }, stream);
+  const logger = {
+    fatal(obj: unknown, msg?: string) {
+      events.push('fatal');
+      rawLogger.fatal(obj as object, msg);
+    },
+    flush() {
+      events.push('flush');
+      rawLogger.flush();
+    },
+  };
+  const emitter = new EventEmitter();
+  const exitCodes: Array<number | undefined> = [];
+  const target = {
+    on(event: 'unhandledRejection' | 'uncaughtException', listener: (...args: any[]) => void) {
+      emitter.on(event, listener);
+      return target;
+    },
+    exit(code?: number) {
+      events.push(`exit:${code}`);
+      exitCodes.push(code);
+    },
+  };
+
+  registerProcessErrorHandlers(logger, target);
+
+  emitter.emit('unhandledRejection', new Error('boom-rejection'));
+  assert.deepEqual(events, ['fatal', 'flush', 'exit:1']);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].level, 60);
+  assert.equal(lines[0].msg, 'unhandled promise rejection');
+
+  events.length = 0;
+  emitter.emit('uncaughtException', new Error('boom-exception'));
+  assert.deepEqual(events, ['fatal', 'flush', 'exit:1']);
+  assert.deepEqual(exitCodes, [1, 1]);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[1].level, 60);
+  assert.equal(lines[1].msg, 'uncaught exception');
 });
