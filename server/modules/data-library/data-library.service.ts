@@ -23,6 +23,19 @@ const iso = (value: Date | null) => value?.toISOString() ?? null;
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const escaped = (text: string) => text.replace(/[\\%_]/gu, '\\$&');
 type Transaction = Parameters<Parameters<PostgresJsDatabase['transaction']>[0]>[0];
+
+/** Authorization decision a caller applies to one library search. */
+export interface LibrarySearchScope {
+  /** Exact version ids the caller may read; empty means nothing is granted. */
+  versionIds: string[];
+  /** Team data cutoff: versions observed after it are not yet authorized. */
+  observedThrough?: Date;
+  /** Restrict to each source's current version instead of pinning exact ids. */
+  latestOnly?: boolean;
+}
+export interface LibrarySearchOptions {
+  scope?: LibrarySearchScope;
+}
 interface Acquisition { acquisition: DataLibraryVersionSummary['acquisition']; finalUrl?: string; pageTitle?: string; observedAt?: string }
 @Injectable()
 export class DataLibraryService implements OnModuleInit, OnModuleDestroy {
@@ -372,15 +385,35 @@ export class DataLibraryService implements OnModuleInit, OnModuleDestroy {
       for (const row of due) { try { await this.sync(row.owner, row.id); } catch { /* Another worker or an edit won the lease. */ } }
     } finally { this.ticking = false; }
   }
-  async search(owner: string, input: { query: string; limit?: number; sourceIds?: string[] }): Promise<DataLibrarySearchResult> {
+  /**
+   * Search the owner's library.
+   *
+   * `scope` carries an authorization decision made by the caller: the exact
+   * library versions a team member may read, and the team's data cutoff. It is
+   * applied inside the query, before `limit`, so a grant on an older version is
+   * still reachable after a re-sync creates a newer one, and the result count
+   * and `truncated` describe the authorized set rather than a post-filtered
+   * subset of the latest versions.
+   */
+  async search(owner: string, input: { query: string; limit?: number; sourceIds?: string[] },
+    options: LibrarySearchOptions = {}): Promise<DataLibrarySearchResult> {
     this.owner(owner); const parsed = searchRequest.safeParse(input); if (!parsed.success) throw new BadRequestException('INVALID_LIBRARY_SEARCH');
     const q = parsed.data, term = `%${escaped(q.query)}%`;
+    const { scope } = options;
+    // An empty authorization set means "nothing granted", not "unrestricted".
+    if (scope?.versionIds.length === 0) return { items: [], asOf: new Date().toISOString(), truncated: false };
     const match = or(sql`to_tsvector('simple', ${versions.extractedText}) @@ plainto_tsquery('simple', ${q.query})`,
       ilike(versions.extractedText, term), ilike(sources.title, term), ilike(sources.description, term));
     const rows = await this.db.select({ source: sourceMetadataColumns, version: versions }).from(sources).innerJoin(versions,
-      and(eq(versions.id, sources.latestVersionId), eq(versions.owner, owner)))
+      and(eq(versions.sourceId, sources.id), eq(versions.owner, owner),
+        // Without a scope only the current version is public; a scope pins exact
+        // versions, and `latestOnly` keeps the team path on current versions.
+        !scope || scope.latestOnly ? eq(versions.id, sources.latestVersionId) : undefined))
       .where(and(eq(sources.owner, owner), isNull(sources.deletedAt), eq(sources.enabled, true), match,
-        q.sourceIds ? inArray(sources.id, q.sourceIds) : undefined)).orderBy(desc(versions.observedAt), sources.id).limit(q.limit + 1);
+        q.sourceIds ? inArray(sources.id, q.sourceIds) : undefined,
+        scope ? inArray(versions.id, scope.versionIds) : undefined,
+        scope?.observedThrough ? lte(versions.observedAt, scope.observedThrough) : undefined))
+      .orderBy(desc(versions.observedAt), sources.id).limit(q.limit + 1);
     const items = rows.slice(0, q.limit).map(({ source, version }) => {
       const section = version.sections.find(s => s.text.toLocaleLowerCase().includes(q.query.toLocaleLowerCase())) ?? version.sections[0];
       return { sourceId: source.id, versionId: version.id, title: source.title, kind: source.kind as DataLibrarySourceKind,

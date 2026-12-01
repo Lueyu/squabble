@@ -538,15 +538,19 @@ export class ResearchToolsService {
     if (tool.name === 'search_data_library') {
       if (!this.library || !input.query) return researchFailure('unavailable', 'RESEARCH_TOOL_UNAVAILABLE');
       const team = session.checkpoint?.teamContext;
+      const observedThrough = team ? new Date(team.dataCutoffAt) : undefined;
       const member = team?.members.find(item => item.memberId === scope.memberId);
       const workScope = team ? await this.teamWorkScope(owner, scope, session) : null;
       const selected = new Set(workScope?.refs.map(teamSourceIdentity) ?? []);
       const grants = team ? (await listTeamSourceGrants(this.db, owner, team.teamId)).filter(grant => grant.sourceKind === 'document_version'
         && member?.sourceGrantIds.includes(grant.id) && selected.has(JSON.stringify([grant.sourceKind, grant.sourceId, grant.sourceRevision]))) : [];
-      const versions = team && grants.length ? await this.db.select().from(dataLibraryVersions).where(and(eq(dataLibraryVersions.owner, owner), inArray(dataLibraryVersions.id, grants.map(grant => grant.sourceId)))) : [];
-      if (team && !versions.length) return researchFailure('unavailable', 'RESEARCH_SOURCE_UNAVAILABLE');
-      const result = await this.library.search(owner, { query: input.query, limit: input.limit, ...(team ? { sourceIds: [...new Set(versions.map(version => version.sourceId))] } : {}) });
-      if (team) result.items = result.items.filter(item => versions.some(version => version.id === item.versionId && version.observedAt.getTime() <= Date.parse(team.dataCutoffAt)));
+      if (team && !grants.length) return researchFailure('unavailable', 'RESEARCH_SOURCE_UNAVAILABLE');
+      // The grants are pushed into the query instead of filtering its results:
+      // a version granted earlier stays reachable after a re-sync creates a
+      // newer one, and `limit`/`truncated` describe the authorized set.
+      const result = await this.library.search(owner, { query: input.query, limit: input.limit }, team
+        ? { scope: { versionIds: grants.map(grant => grant.sourceId), observedThrough, latestOnly: true } }
+        : undefined);
       await settlementGuard();
       if (!await this.library.validateReferences(owner, result.items)) return researchFailure('unavailable', 'RESEARCH_SOURCE_UNAVAILABLE');
       return { status: result.items.length ? 'succeeded' : 'unavailable', data: result,
