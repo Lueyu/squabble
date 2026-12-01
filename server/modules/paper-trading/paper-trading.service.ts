@@ -305,9 +305,12 @@ export class PaperTradingService {
     strategySignalId?: string,
     expectedAccountId?: string,
     approvedPendingOrderId?: string,
+    /** Retry key for an idempotent caller (MCP); replays the first order instead of placing a second. */
+    idempotencyKey?: string,
   ): Promise<PaperOrder> {
     const initialAccount = await this.requireAccount(userId, expectedAccountId);
     if (expectedAccountId && expectedAccountId !== initialAccount.id) throw new BadRequestException('Paper account changed');
+    const retryKey = idempotencyKey?.trim() ? idempotencyKey.trim() : undefined;
     if (typeof dto.ticker !== 'string' || !/^[A-Za-z0-9.^-]{1,20}$/.test(dto.ticker.trim())) throw new BadRequestException('Invalid ticker');
     dto = { ...dto, ticker: dto.ticker.trim() };
     // Every execution path requires a fresh server quote; AI cannot use a manual fallback.
@@ -364,6 +367,14 @@ export class PaperTradingService {
         .where(and(eq(paperAccounts.id, initialAccount.id), eq(paperAccounts.owner, userId)))
         .for('update');
       if (!lockedAccount || !lockedAccount.isActive || (expectedAccountId && lockedAccount.id !== expectedAccountId)) throw new BadRequestException('Paper account changed during execution');
+      // Idempotent retry: a client whose response was lost resends the same key.
+      // Replaying the stored order (including risk rejections) keeps the ledger
+      // single-entry without re-running risk gates or notifications.
+      if (retryKey) {
+        const [replayed] = await tx.select().from(paperOrders)
+          .where(and(eq(paperOrders.owner, userId), eq(paperOrders.idempotencyKey, retryKey)));
+        if (replayed) return { order: replayed, replay: true as const };
+      }
       if (!strategySignalId) {
         const investment = await investmentExecutionFence(tx, userId, lockedAccount.id, { ticker: dto.ticker, side: dto.side, market: price.market }, source);
         if (investment.block) return { memoryBlock: investment.block };
@@ -679,6 +690,7 @@ export class PaperTradingService {
           filledAt: rejection || needsApproval ? null : new Date(),
           sessionId: agentInfo?.sessionId ?? null,
           agentName: agentInfo?.agentName ?? null,
+          idempotencyKey: retryKey ?? null,
       };
       const [order] = approvedPendingOrderId
         ? await tx.update(paperOrders).set(orderValues).where(and(eq(paperOrders.id, approvedPendingOrderId), eq(paperOrders.accountId, account.id))).returning()
@@ -848,6 +860,8 @@ export class PaperTradingService {
       } as NotificationPayload };
     });
     if ('memoryBlock' in committed) throw new BadRequestException(committed.memoryBlock);
+    // A replayed retry already notified on its first attempt.
+    if ('replay' in committed) return this.mapOrder(committed.order);
     if (committed.notification) {
       await this.notifications.notifyUser(userId, committed.notification);
     }
