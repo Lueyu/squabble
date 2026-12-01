@@ -26,6 +26,7 @@ import {
 import type { Request, Response } from 'express';
 import { NeedLogin } from '../../common/platform/need-login.decorator';
 import { McpService } from './mcp.service';
+import { jsonRpcRequest, toolCallParams } from './mcp.requests';
 import type {
   CreateAgentSessionDto,
   AgentPermission,
@@ -35,14 +36,6 @@ import type {
 /** 本服务实现的 MCP 协议版本。 */
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 
-/** JSON-RPC 2.0 请求形态。 */
-interface JsonRpcRequest {
-  jsonrpc: string;
-  id?: number | string | null;
-  method: string;
-  params?: Record<string, unknown>;
-}
-
 /** JSON-RPC 2.0 响应形态。 */
 interface JsonRpcResponse {
   jsonrpc: string;
@@ -50,6 +43,11 @@ interface JsonRpcResponse {
   result?: unknown;
   error?: { code: number; message: string; data?: unknown };
 }
+
+/** JSON-RPC 标准错误码。 */
+const INVALID_REQUEST = -32600;
+const INVALID_PARAMS = -32602;
+const METHOD_NOT_FOUND = -32601;
 
 @Controller()
 export class McpController {
@@ -106,15 +104,30 @@ export class McpController {
    * 返回单条 JSON-RPC 响应（非流式，Content-Type: application/json），所有 MCP 客户端均支持。
    */
   @Post('mcp')
-  async handle(@Req() req: Request, @Body() body: JsonRpcRequest): Promise<JsonRpcResponse> {
+  async handle(@Req() req: Request, @Body() body: unknown): Promise<JsonRpcResponse> {
     const { authorization } = req.headers;
     const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
     const ctx = await this.mcp.authenticate(token);
 
-    // 逐方法分发 JSON-RPC 请求；通知（notifications/initialized）也回一个空结果体。
-    const id = body?.id ?? null;
+    // The envelope is validated before dispatch: a malformed body is a protocol
+    // error, not a tool failure, so the client can tell them apart.
+    const envelope = jsonRpcRequest.safeParse(body);
+    if (!envelope.success) {
+      const id = (body as { id?: unknown })?.id ?? null;
+      return {
+        jsonrpc: '2.0',
+        id: typeof id === 'string' || typeof id === 'number' ? id : null,
+        error: {
+          code: INVALID_REQUEST,
+          message: `Invalid JSON-RPC request: ${envelope.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`,
+        },
+      };
+    }
+    const message = envelope.data;
+    const id = message.id ?? null;
+
     try {
-      switch (body?.method) {
+      switch (message.method) {
         case 'initialize':
           return {
             jsonrpc: '2.0',
@@ -131,28 +144,49 @@ export class McpController {
           return { jsonrpc: '2.0', id: null, result: {} };
 
         case 'tools/list':
+          // Read-only sessions receive a filtered list without the write tools.
           return {
             jsonrpc: '2.0',
             id,
-            result: { tools: this.mcp.getTools() },
+            result: { tools: this.mcp.getTools(ctx) },
           };
 
         case 'tools/call': {
-          const name = String(body?.params?.name ?? '');
-          const args = (body?.params?.arguments ?? {}) as Record<string, unknown>;
-          const result = await this.mcp.callTool(ctx, name, args);
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify(result, null, 2),
-                },
-              ],
-            },
-          };
+          const params = toolCallParams.safeParse(message.params ?? {});
+          if (!params.success) {
+            return {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: INVALID_PARAMS,
+                message: `Invalid tools/call params: ${params.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`,
+              },
+            };
+          }
+          try {
+            const result = await this.mcp.callTool(ctx, params.data.name, params.data.arguments);
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+              },
+            };
+          } catch (toolError) {
+            // Per the MCP spec, a tool that fails is a successful JSON-RPC call
+            // whose result carries `isError`, so the model can read the reason
+            // and retry instead of treating the transport as broken.
+            if (toolError instanceof UnauthorizedException) throw toolError;
+            const reason = toolError instanceof Error ? toolError.message : String(toolError);
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: reason }],
+              },
+            };
+          }
         }
 
         case 'ping':
@@ -162,12 +196,12 @@ export class McpController {
           return {
             jsonrpc: '2.0',
             id,
-            error: { code: -32601, message: `Method not found: ${body?.method}` },
+            error: { code: METHOD_NOT_FOUND, message: `Method not found: ${message.method}` },
           };
       }
     } catch (error) {
-      // 异常转 JSON-RPC 错误：未授权 -32001、禁止 -32002、其余 -32000。
-      const message = error instanceof Error ? error.message : String(error);
+      // 传输层异常转 JSON-RPC 错误：未授权 -32001、禁止 -32002、其余 -32000。
+      const reason = error instanceof Error ? error.message : String(error);
       const code =
         error instanceof UnauthorizedException
           ? -32001
@@ -177,7 +211,7 @@ export class McpController {
       return {
         jsonrpc: '2.0',
         id,
-        error: { code, message },
+        error: { code, message: reason },
       };
     }
   }

@@ -126,6 +126,7 @@ export const STARTUP_MIGRATIONS = [
   '68_team_run_unbounded_budget.sql',
   '70_model_connection_tests.sql',
   '71_team_active_names.sql',
+  '72_paper_order_idempotency.sql',
 ] as const;
 
 /** Raised when a recorded migration no longer matches the file on disk. */

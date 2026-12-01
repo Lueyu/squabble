@@ -186,6 +186,8 @@ The retained V5 research/data surfaces integrate with this guided navigation. `/
 
 `/settings/tools` shows bundled capability preparation and owner grants, with optional outbound connections and advanced model-tool settings. `/settings/mcp` retains the separate inbound scoped-session integration. Exact catalog/schema/effect and data-class permissions remain authoritative. Local private endpoints come from the reviewed deployment registry. API tool calling is enabled only after an explicit charged compatibility probe; reading settings never probes a model. Unchanged discovery preserves permission revisions; changed metadata becomes a candidate requiring review. See [tool operations](agent-tooling.md).
 
+The inbound `/mcp` endpoint authenticates one agent session per request and then applies that session's own ceiling: `tools/list` omits the write tools (`place_paper_order`, `import_holdings`) for a read-only session, and `tools/call` re-checks the permission before reading any argument, so a write tool cannot be reached by a caller who merely knows its name. Each tool's advertised `inputSchema` is derived from the same Zod schema that validates its arguments, so the published surface cannot drift from the enforced one. A malformed JSON-RPC envelope or `tools/call` params is a protocol error (`-32600`/`-32602`); a tool that fails business validation returns a successful call whose result carries `isError: true`, so an agent reads the reason instead of treating the transport as broken. `place_paper_order` accepts an optional `idempotencyKey`; a retry of the same key replays the stored order (including a risk rejection) instead of filling twice, and the key is unique per owner.
+
 <a id="research-report"></a>
 ## 2. Research and immutable reports
 
