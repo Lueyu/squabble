@@ -45,7 +45,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     // `pino-http` stamped the request id on the response header; repeating it in
     // the body lets a user quote one value that matches the server's log lines.
-    const traceId = response.getHeader(TRACE_HEADER);
+    // Test doubles may stub only the members they exercise, so treat a missing
+    // reader as "no trace id" instead of failing the error path itself.
+    const readHeader = (response as { getHeader?: (name: string) => unknown }).getHeader;
+    const traceId = typeof readHeader === 'function' ? readHeader.call(response, TRACE_HEADER) : undefined;
     const traceField = typeof traceId === 'string' ? { traceId } : {};
 
     let errorResponse: Omit<ApiErrorResponse, 'httpStatus'>;
