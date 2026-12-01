@@ -700,6 +700,11 @@ CREATE TABLE IF NOT EXISTS squabble_migrations (
   name text PRIMARY KEY,
   applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- The startup runner records content hashes so a changed file cannot silently
+-- re-run data-repair statements on an existing database.
+ALTER TABLE squabble_migrations ADD COLUMN IF NOT EXISTS checksum text;
+ALTER TABLE squabble_migrations ADD COLUMN IF NOT EXISTS applied_by text;
+ALTER TABLE squabble_migrations ADD COLUMN IF NOT EXISTS duration_ms integer;
 WITH first_apply AS (
   INSERT INTO squabble_migrations (name)
   VALUES ('2026-10-30-pause-unverifiable-default-rules')
@@ -2537,3 +2542,6 @@ ALTER TABLE model_connections
 CREATE INDEX IF NOT EXISTS teams_active_owner_name_idx
   ON teams (owner_id, lower(btrim(name)))
   WHERE status = 'active';
+
+-- 72_paper_order_idempotency.sql
+ALTER TABLE paper_orders ADD COLUMN IF NOT EXISTS idempotency_key varchar(128);
