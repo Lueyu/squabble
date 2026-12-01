@@ -17,7 +17,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { RequestHandler } from 'express';
 import { importBodyParsers } from './modules/import/screenshot-body-parser';
 import { AppModule } from './app.module';
-import { createLogger, registerTraceStore } from './common/platform/logging';
+import { createLogger, registerProcessErrorHandlers, registerTraceStore } from './common/platform/logging';
 import { staticAssets } from './common/platform/static-assets.middleware';
 import { isLocalWorkspaceMode, localWorkspaceRequestGuard, validateLocalWorkspaceConfig } from './modules/auth/local-workspace';
 
@@ -35,16 +35,9 @@ async function bootstrap() {
   const crashLogger = createLogger('process');
   // A rejected promise or an uncaught throw used to kill the process with only
   // Node's default handler, which writes an unstructured line the log pipeline
-  // cannot index. Record the actual error first, then keep the default
-  // behaviour: an unknown state after a throw is not safe to serve.
-  process.on('unhandledRejection', (reason) => {
-    crashLogger.fatal({ err: reason }, 'unhandled promise rejection');
-    process.exitCode = 1;
-  });
-  process.on('uncaughtException', (error) => {
-    crashLogger.fatal({ err: error }, 'uncaught exception');
-    process.exit(1);
-  });
+  // cannot index. Record the actual error, flush, and exit immediately: an
+  // unknown state after an unhandled rejection or throw is not safe to serve.
+  registerProcessErrorHandlers(crashLogger);
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     abortOnError: process.env.NODE_ENV !== 'development',
     bodyParser: false,

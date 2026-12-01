@@ -15,3 +15,4 @@ export { NeedLogin, NEED_LOGIN_KEY } from './need-login.decorator';
 export { AuthGlobalGuard } from './auth.guard';
 export { staticAssets } from './static-assets.middleware';
 export { simpleExperienceEnabled, simpleExperienceEnvironmentEnabled } from './simple-experience';
+export { currentTraceId, withTraceContext } from './logging';

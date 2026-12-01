@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, count, desc, eq, getTableColumns, ilike, inArray, isNull, lte, or, sql } from 'drizzle-orm';
-import { DRIZZLE_DATABASE, type PostgresJsDatabase } from '../../common/platform';
+import { DRIZZLE_DATABASE, type PostgresJsDatabase, withTraceContext } from '../../common/platform';
 import { dataLibrarySources as sources, dataLibraryVersions as versions, dataLibraryJobs as jobs } from '../../database/data-library.schema';
 import type { DataLibrarySource, DataLibraryVersion, DataLibraryVersionSummary, DataLibrarySyncJob,
   DataLibrarySourceCreate, DataLibrarySourceUpdate, DataLibraryFileUpload, DataLibraryFormat, DataLibrarySourceKind,
@@ -379,11 +379,13 @@ export class DataLibraryService implements OnModuleInit, OnModuleDestroy {
   }
   async runDue(): Promise<void> {
     if (this.ticking) return; this.ticking = true;
-    try {
-      const due = await this.db.select({ id: sources.id, owner: sources.owner }).from(sources).where(and(isNull(sources.deletedAt),
-        eq(sources.enabled, true), lte(sources.nextSyncAt, new Date()), or(isNull(sources.leaseUntil), lte(sources.leaseUntil, new Date())))).limit(5);
-      for (const row of due) { try { await this.sync(row.owner, row.id); } catch { /* Another worker or an edit won the lease. */ } }
-    } finally { this.ticking = false; }
+    return withTraceContext(async () => {
+      try {
+        const due = await this.db.select({ id: sources.id, owner: sources.owner }).from(sources).where(and(isNull(sources.deletedAt),
+          eq(sources.enabled, true), lte(sources.nextSyncAt, new Date()), or(isNull(sources.leaseUntil), lte(sources.leaseUntil, new Date())))).limit(5);
+        for (const row of due) { try { await this.sync(row.owner, row.id); } catch { /* Another worker or an edit won the lease. */ } }
+      } finally { this.ticking = false; }
+    });
   }
   /**
    * Search the owner's library.
@@ -395,24 +397,41 @@ export class DataLibraryService implements OnModuleInit, OnModuleDestroy {
    * and `truncated` describe the authorized set rather than a post-filtered
    * subset of the latest versions.
    */
-  async search(owner: string, input: { query: string; limit?: number; sourceIds?: string[] },
+  async search(owner: string, input: { query: string; limit?: number; sourceIds?: string[]; asOf?: string },
     options: LibrarySearchOptions = {}): Promise<DataLibrarySearchResult> {
     this.owner(owner); const parsed = searchRequest.safeParse(input); if (!parsed.success) throw new BadRequestException('INVALID_LIBRARY_SEARCH');
     const q = parsed.data, term = `%${escaped(q.query)}%`;
     const { scope } = options;
+    const asOfDate = q.asOf ? new Date(Date.parse(q.asOf)) : undefined;
+    const cutoff = asOfDate && scope?.observedThrough
+      ? (asOfDate.getTime() <= scope.observedThrough.getTime() ? asOfDate : scope.observedThrough)
+      : (asOfDate ?? scope?.observedThrough);
+    const responseAsOf = q.asOf ?? new Date().toISOString();
     // An empty authorization set means "nothing granted", not "unrestricted".
-    if (scope?.versionIds.length === 0) return { items: [], asOf: new Date().toISOString(), truncated: false };
-    const match = or(sql`to_tsvector('simple', ${versions.extractedText}) @@ plainto_tsquery('simple', ${q.query})`,
-      ilike(versions.extractedText, term), ilike(sources.title, term), ilike(sources.description, term));
+    if (scope?.versionIds.length === 0) return { items: [], asOf: responseAsOf, truncated: false };
+    // Exact-version scopes match only immutable version columns so a later
+    // source title/description edit cannot pollute historical version grants.
+    const match = scope && !scope.latestOnly
+      ? or(
+          sql`to_tsvector('simple', ${versions.extractedText}) @@ plainto_tsquery('simple', ${q.query})`,
+          ilike(versions.extractedText, term),
+          ilike(sql<string>`coalesce(${versions.pageTitle}, '')`, term),
+        )
+      : or(
+          sql`to_tsvector('simple', ${versions.extractedText}) @@ plainto_tsquery('simple', ${q.query})`,
+          ilike(versions.extractedText, term),
+          ilike(sources.title, term),
+          ilike(sources.description, term),
+        );
     const rows = await this.db.select({ source: sourceMetadataColumns, version: versions }).from(sources).innerJoin(versions,
       and(eq(versions.sourceId, sources.id), eq(versions.owner, owner),
         // Without a scope only the current version is public; a scope pins exact
-        // versions, and `latestOnly` keeps the team path on current versions.
+        // versions unless `latestOnly` explicitly restricts to current versions.
         !scope || scope.latestOnly ? eq(versions.id, sources.latestVersionId) : undefined))
       .where(and(eq(sources.owner, owner), isNull(sources.deletedAt), eq(sources.enabled, true), match,
         q.sourceIds ? inArray(sources.id, q.sourceIds) : undefined,
         scope ? inArray(versions.id, scope.versionIds) : undefined,
-        scope?.observedThrough ? lte(versions.observedAt, scope.observedThrough) : undefined))
+        cutoff ? lte(versions.observedAt, cutoff) : undefined))
       .orderBy(desc(versions.observedAt), sources.id).limit(q.limit + 1);
     const items = rows.slice(0, q.limit).map(({ source, version }) => {
       const section = version.sections.find(s => s.text.toLocaleLowerCase().includes(q.query.toLocaleLowerCase())) ?? version.sections[0];
@@ -421,7 +440,7 @@ export class DataLibraryService implements OnModuleInit, OnModuleDestroy {
         locator: section?.locator ?? 'document', excerpt: (section?.text ?? version.extractedText).slice(0, 1200),
         observedAt: version.observedAt.toISOString(), validity: 'current' as const };
     });
-    return { items, asOf: new Date().toISOString(), truncated: rows.length > q.limit };
+    return { items, asOf: responseAsOf, truncated: rows.length > q.limit };
   }
   async validateReferences(owner: string, refs: DataLibraryReference[]): Promise<boolean> {
     this.owner(owner); if (refs.length > 30 || refs.some(r => !sourceId.safeParse(r.sourceId).success || !sourceId.safeParse(r.versionId).success)) return false;

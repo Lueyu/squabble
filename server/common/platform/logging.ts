@@ -21,6 +21,7 @@
  * `/metrics` and OTel span export are deliberately out of scope here; they
  * belong to the later observability wave.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ClsModule, ClsService } from 'nestjs-cls';
@@ -109,20 +110,35 @@ function requestId(request: IncomingMessage, response: ServerResponse): string {
  */
 let activeCls: ClsService | undefined;
 
+/**
+ * Fallback trace store for background schedulers and workers that execute
+ * outside an HTTP request or `ClsService` context without requiring DI changes.
+ */
+const fallbackTraceStore = new AsyncLocalStorage<string>();
+
 /** Registers the CLS service used by the logger mixin. Called once at bootstrap. */
 export function registerTraceStore(cls: ClsService | undefined): void {
   activeCls = cls;
 }
 
 /**
- * Adds `trace_id` to every log line from the ambient CLS store.
+ * Returns the active trace id from CLS when a request/CLS scope is active, or
+ * from the zero-DI `AsyncLocalStorage` fallback store otherwise.
+ */
+export function currentTraceId(): string | undefined {
+  const clsTraceId = activeCls?.isActive() ? activeCls.get(TRACE_ID_KEY) : undefined;
+  return clsTraceId ?? fallbackTraceStore.getStore();
+}
+
+/**
+ * Adds `trace_id` to every log line from the ambient CLS or fallback store.
  *
  * A request's id comes from `pino-http`'s `req.id`; a background job's comes
- * from `runWithTrace`. When neither exists the field is omitted rather than
- * emitted as null, so a missing id stays visibly missing.
+ * from `withTraceContext` or `runWithTrace`. When neither exists the field is
+ * omitted rather than emitted as null, so a missing id stays visibly missing.
  */
 export function traceMixin(): Record<string, string> {
-  const traceId = activeCls?.isActive() ? activeCls.get(TRACE_ID_KEY) : undefined;
+  const traceId = currentTraceId();
   return traceId ? { trace_id: traceId } : {};
 }
 
@@ -196,4 +212,47 @@ export function createLogger(name: string, env: NodeJS.ProcessEnv = process.env)
  */
 export function runWithTrace<T>(cls: ClsService, work: () => Promise<T>, traceId: string = randomUUID()): Promise<T> {
   return cls.runWith({ [TRACE_ID_KEY]: traceId }, work);
+}
+
+/**
+ * Runs background work under its own `trace_id` via Node's `AsyncLocalStorage`
+ * without requiring `ClsService` dependency injection.
+ */
+export function withTraceContext<T>(
+  work: () => Promise<T>,
+  traceId: string = randomUUID(),
+): Promise<T> {
+  return fallbackTraceStore.run(traceId, work);
+}
+
+/** Minimal process surface needed to bind fatal error handlers in production and tests. */
+export interface ProcessErrorTarget {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+  on(event: 'uncaughtException', listener: (error: Error) => void): unknown;
+  exit(code?: number): void;
+}
+
+/**
+ * Binds `unhandledRejection` and `uncaughtException` so both emit a structured
+ * `fatal` log line, flush the logger, and terminate with exit code 1.
+ */
+export function registerProcessErrorHandlers(
+  logger: Pick<PinoLogger, 'fatal' | 'flush'>,
+  target: ProcessErrorTarget = process,
+): void {
+  const failFast = (err: unknown, message: string) => {
+    logger.fatal({ err }, message);
+    try {
+      logger.flush();
+    } catch {
+      // Best-effort flush before terminating an unknown process state.
+    }
+    target.exit(1);
+  };
+  target.on('unhandledRejection', (reason) => {
+    failFast(reason, 'unhandled promise rejection');
+  });
+  target.on('uncaughtException', (error) => {
+    failFast(error, 'uncaught exception');
+  });
 }

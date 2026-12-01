@@ -506,10 +506,10 @@ export class ResearchToolsService {
       return { status: 'succeeded', data: { ...snapshot, ...(snapshot.artifact ? { artifacts: [snapshot.artifact] } : {}) },
         sources: [{ title: snapshot.title ?? 'Browser source', url: snapshot.url, fetchedAt: snapshot.observedAt }], asOf: snapshot.observedAt, truncated: false };
     }
-    if (['read_browser_source', 'search_data_library'].includes(tool.name)) {
+    if (tool.name === 'read_browser_source') {
       const refs = await this.rosterPrivateSources(owner, scope, session);
       if (refs !== null) {
-        const versions = await this.rosterLibraryVersions(owner, refs, tool.name === 'read_browser_source' ? input.sourceId : undefined);
+        const versions = await this.rosterLibraryVersions(owner, refs, input.sourceId);
         if (!versions.length) return researchFailure('unavailable', 'AGENT_SOURCE_NOT_SELECTED');
         const query = input.query?.toLocaleLowerCase();
         const selected = versions.filter(version => !query || version.extractedText.toLocaleLowerCase().includes(query)).slice(0, input.limit ?? 10);
@@ -519,6 +519,46 @@ export class ResearchToolsService {
         await settlementGuard();
         return { status: items.length ? 'succeeded' : 'unavailable', data: { items, sourceRefs: refs.filter(ref => selected.some(version => version.id === ref.id)) },
           sources: [], asOf: new Date().toISOString(), truncated: selected.length < versions.length };
+      }
+    }
+    if (tool.name === 'search_data_library') {
+      const refs = await this.rosterPrivateSources(owner, scope, session);
+      if (refs !== null) {
+        const versions = await this.rosterLibraryVersions(owner, refs);
+        if (!versions.length) return researchFailure('unavailable', 'AGENT_SOURCE_NOT_SELECTED');
+        const library = typeof this.library?.search === 'function'
+          ? this.library
+          : this.library
+            ? new DataLibraryService(this.db)
+            : undefined;
+        if (!library || !input.query) return researchFailure('unavailable', 'RESEARCH_TOOL_UNAVAILABLE');
+        const team = session.checkpoint?.teamContext;
+        const observedThrough = team ? new Date(team.dataCutoffAt) : undefined;
+        let versionIds = versions.map(v => v.id);
+        if (team) {
+          const teamMember = team.members.find(item => item.memberId === scope.memberId);
+          const grants = (await listTeamSourceGrants(this.db, owner, team.teamId)).filter(grant =>
+            grant.sourceKind === 'document_version' && teamMember?.sourceGrantIds.includes(grant.id));
+          const grantedIds = new Set(grants.map(grant => grant.sourceId));
+          versionIds = versionIds.filter(id => grantedIds.has(id));
+          if (!versionIds.length) return researchFailure('unavailable', 'RESEARCH_SOURCE_UNAVAILABLE');
+        }
+        const result = await library.search(
+          owner,
+          { query: input.query, limit: input.limit ?? 10, ...(input.asOf ? { asOf: input.asOf } : {}) },
+          { scope: { versionIds, observedThrough } },
+        );
+        await settlementGuard();
+        if (typeof this.library?.validateReferences === 'function' && !await this.library.validateReferences(owner, result.items)) {
+          return researchFailure('unavailable', 'RESEARCH_SOURCE_UNAVAILABLE');
+        }
+        return {
+          status: result.items.length ? 'succeeded' : 'unavailable',
+          data: { ...result, sourceRefs: refs.filter(ref => result.items.some(item => item.versionId === ref.id)) },
+          sources: result.items.map(item => ({ title: item.title, url: item.sourceUrl, fetchedAt: item.observedAt })),
+          asOf: result.asOf,
+          truncated: result.truncated,
+        };
       }
     }
     if (tool.name === 'read_browser_source' && session.checkpoint?.teamContext) {
@@ -548,9 +588,13 @@ export class ResearchToolsService {
       // The grants are pushed into the query instead of filtering its results:
       // a version granted earlier stays reachable after a re-sync creates a
       // newer one, and `limit`/`truncated` describe the authorized set.
-      const result = await this.library.search(owner, { query: input.query, limit: input.limit }, team
-        ? { scope: { versionIds: grants.map(grant => grant.sourceId), observedThrough, latestOnly: true } }
-        : undefined);
+      const result = await this.library.search(
+        owner,
+        { query: input.query, limit: input.limit, ...(input.asOf ? { asOf: input.asOf } : {}) },
+        team
+          ? { scope: { versionIds: grants.map(grant => grant.sourceId), observedThrough } }
+          : undefined,
+      );
       await settlementGuard();
       if (!await this.library.validateReferences(owner, result.items)) return researchFailure('unavailable', 'RESEARCH_SOURCE_UNAVAILABLE');
       return { status: result.items.length ? 'succeeded' : 'unavailable', data: result,

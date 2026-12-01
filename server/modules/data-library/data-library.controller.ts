@@ -65,7 +65,7 @@ export class DataLibraryController {
     res.setHeader('Content-Disposition', `${file.image ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.fileName).replace(/'/gu, '%27')}`); res.send(file.data);
   }
   @Get('jobs') jobs(@Req() req: Request, @Query() query: { sourceId?: string; offset?: number; limit?: number }) { return this.library.listJobs(req.userContext.userId, query); }
-  @Post('search') search(@Req() req: Request, @Body() body: { query: string; limit?: number; sourceIds?: string[] }) { return this.library.search(req.userContext.userId, body); }
+  @Post('search') search(@Req() req: Request, @Body() body: { query: string; limit?: number; sourceIds?: string[]; asOf?: string }) { return this.library.search(req.userContext.userId, body); }
   @Get('financial') providers(@Req() req: Request) { return this.financial.list(req.userContext.userId); }
   @Put('financial/:provider') saveProvider(@Req() req: Request, @Param('provider') provider: string, @Body() body: { apiKey?: string; enabled?: boolean }) { return this.financial.save(req.userContext.userId, provider, body); }
   @Delete('financial/:provider') removeProvider(@Req() req: Request, @Param('provider') provider: string) { return this.financial.remove(req.userContext.userId, provider); }

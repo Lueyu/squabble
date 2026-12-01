@@ -1,5 +1,5 @@
 import { Inject,Injectable,Logger,OnApplicationBootstrap,OnApplicationShutdown } from '@nestjs/common';
-import { DRIZZLE_DATABASE,type PostgresJsDatabase,simpleExperienceEnvironmentEnabled } from '../../common/platform';
+import { DRIZZLE_DATABASE,type PostgresJsDatabase,simpleExperienceEnvironmentEnabled,withTraceContext } from '../../common/platform';
 import { users } from '../../database/schema';
 import { TodayService } from './today.service';
 import { CurrentResearchService } from './current-research.service';
@@ -18,21 +18,23 @@ export class ExperienceScheduler implements OnApplicationBootstrap,OnApplication
   onApplicationShutdown(){if(this.timer)clearInterval(this.timer);}
   async tick(){
     if(this.busy||!simpleExperienceEnvironmentEnabled())return;this.busy=true;
-    try {
-      await this.handoff.dispatch();await this.research.reconcile();await this.daily.syncPublished();await this.briefs.tick();if(Date.now()-this.lastScan<60_000)return;this.lastScan=Date.now();
-      const owners=await this.db.select({id:users.id}).from(users);await this.followup.enqueue();
-      for(const {id:owner}of owners){
-        const preferences=await this.today.preferences(owner);if(!preferences.enabled)continue;
-        await this.channel.monitorOwner(owner);
-        const time=new Intl.DateTimeFormat('en-GB',{timeZone:preferences.timezone,hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());
-        if(time>='07:30') {
-          const view=await this.today.get(owner),date=businessDate(new Date(),preferences.timezone);
-          if(view.holdings.length&&view.analysis.state==='empty'){
-            await this.research.refreshDaily(owner,{holdings:view.holdings,date},preferences.timezone,preferences.defaultAccountId);
+    return withTraceContext(async () => {
+      try {
+        await this.handoff.dispatch();await this.research.reconcile();await this.daily.syncPublished();await this.briefs.tick();if(Date.now()-this.lastScan<60_000)return;this.lastScan=Date.now();
+        const owners=await this.db.select({id:users.id}).from(users);await this.followup.enqueue();
+        for(const {id:owner}of owners){
+          const preferences=await this.today.preferences(owner);if(!preferences.enabled)continue;
+          await this.channel.monitorOwner(owner);
+          const time=new Intl.DateTimeFormat('en-GB',{timeZone:preferences.timezone,hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());
+          if(time>='07:30') {
+            const view=await this.today.get(owner),date=businessDate(new Date(),preferences.timezone);
+            if(view.holdings.length&&view.analysis.state==='empty'){
+              await this.research.refreshDaily(owner,{holdings:view.holdings,date},preferences.timezone,preferences.defaultAccountId);
+            }
           }
+          await this.followup.runDue(owner,preferences.timezone);
         }
-        await this.followup.runDue(owner,preferences.timezone);
-      }
-    }catch(error){this.logger.warn(error instanceof Error?error.message:'Experience scheduling failed');}finally{this.busy=false;}
+      }catch(error){this.logger.warn(error instanceof Error?error.message:'Experience scheduling failed');}finally{this.busy=false;}
+    });
   }
 }

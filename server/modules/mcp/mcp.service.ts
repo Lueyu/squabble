@@ -351,7 +351,7 @@ export class McpService {
       },
       'agent',
       { sessionId: ctx.sessionId, agentName: ctx.name, approvalMode: ctx.approvalMode },
-      false, true, undefined, undefined, undefined, expectedAccountId,
+      false, true, undefined, undefined, undefined, expectedAccountId, undefined,
       typeof args.idempotencyKey === 'string' ? args.idempotencyKey : undefined,
     );
 
