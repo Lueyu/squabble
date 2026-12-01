@@ -83,7 +83,7 @@ Logs are under `logs/`; inspect them if startup fails. The individual
 required environment variables in their shell when running them separately.
 
 Startup applies the explicit migration list in
-[`server/common/platform/database.provider.ts`](../server/common/platform/database.provider.ts).
+[`server/common/platform/migration-runner.ts`](../server/common/platform/migration-runner.ts).
 That source owns the current list and order. Numbering is not contiguous;
 use that registry, not a copied numeric range or every SQL file in the directory.
 `01_schema.sql` is the consolidated schema for an empty database. It is not an
@@ -281,7 +281,7 @@ the complete visual verification checklist.
 Keep the Drizzle definitions in `server/database/schema.ts` and fresh-install
 SQL in `scripts/db/01_schema.sql` consistent. Existing installations also
 need an additive migration under `scripts/db/`, registered in
-`server/common/platform/database.provider.ts` and copied by the Dockerfile.
+`server/common/platform/migration-runner.ts` and copied by the Dockerfile.
 The repository has no `gen:db-schema` npm script. Test both fresh installs and
 upgrades when changing the schema, preserving existing user data.
 

@@ -142,7 +142,7 @@ docker compose ps
 
 这里显式拉取预构建镜像；源码构建需沿用 `-f docker-compose.yml -f docker-compose.source.yml` 和 `up -d --build`。若仅进行备份，验证后可用 `docker compose start app` 恢复应用，再按需打开伴随程序。
 
-重新检查[健康状态](http://localhost:3000/api/health)、认证模式和已有保存数据，不要为验收启动研究或确认策略。部分研究入口在打开时自动派发任务，因此使用只读视图。启动迁移以 [`database.provider.ts`](../server/common/platform/database.provider.ts) 中当前显式列表及顺序为准，编号并不连续。全新数据库先加载汇总后的 `01_schema.sql`；不得把基础结构脚本应用到已有数据，也不能凭最大文件编号认定数据库迁移状态。升级时不要删除 Docker 卷。Git 提示本地修改时，先处理再拉取；应用启动失败时先查看应用与数据库日志。
+重新检查[健康状态](http://localhost:3000/api/health)、认证模式和已有保存数据，不要为验收启动研究或确认策略。部分研究入口在打开时自动派发任务，因此使用只读视图。启动迁移以 [`migration-runner.ts`](../server/common/platform/migration-runner.ts) 中当前显式列表及顺序为准，编号并不连续。全新数据库先加载汇总后的 `01_schema.sql`；不得把基础结构脚本应用到已有数据，也不能凭最大文件编号认定数据库迁移状态。升级时不要删除 Docker 卷。Git 提示本地修改时，先处理再拉取；应用启动失败时先查看应用与数据库日志。
 
 回滚时保留旧镜像／发布目录和当前所有卷。只有确认兼容性后，才能让旧应用连接已经迁移的数据库；否则把匹配的数据库、密钥、配置和 Agent 状态恢复到独立目标，验证后再切换。保留失败时的数据，不要重放中断的任务。源码实例发现、Windows 进程身份核对、恢复演练与回滚顺序见[私有部署操作指南](../.agents/skills/squabble-contributor/references/deployment-and-recovery.md)。
 
