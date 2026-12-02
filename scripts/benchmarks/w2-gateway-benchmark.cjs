@@ -25,7 +25,13 @@ function option(name, fallback) {
 for (const arg of args.filter(value => value.startsWith('--'))) {
   assert(['--python', '--poll-ms', '--pairs'].includes(arg), `Unknown argument ${arg}`);
 }
-const databaseUrl = 'postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_bench_test';
+const databaseUrl = process.env.BENCHMARK_TEST_DATABASE_URL
+  ?? 'postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_bench_test';
+const databaseTarget = new URL(databaseUrl);
+assert(['postgres:', 'postgresql:'].includes(databaseTarget.protocol)
+  && databaseTarget.hostname === '127.0.0.1'
+  && /test/iu.test(decodeURIComponent(databaseTarget.pathname.slice(1)))
+  && !databaseTarget.search && !databaseTarget.hash, 'An explicit loopback test database is required');
 const pollMs = Number(option('--poll-ms', '2000'));
 const pairs = Number(option('--pairs', '4'));
 assert(Number.isInteger(pollMs) && pollMs >= 150 && pollMs <= 3000);
@@ -157,7 +163,7 @@ async function gateway() {
       if (request.stream) {
         res.setHeader('Content-Type', 'text/event-stream');
         res.flushHeaders();
-        // Empty role and reasoning frames must not count as visible text.
+        // This text-only fixture sends one empty role frame, then visible body text.
         res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })}\n\n`);
         await delay(35);
         for (const content of pieces) {
@@ -219,7 +225,7 @@ async function main() {
   try {
     await db.connect();
     const identity = (await db.query('SELECT current_database() AS database, current_setting(\'server_version_num\')::int AS version')).rows[0];
-    assert.equal(identity.database, 'squabble_w2_bench_test');
+    assert.equal(identity.database, decodeURIComponent(databaseTarget.pathname.slice(1)));
     assert(identity.version >= 160000 && identity.version < 170000, 'PostgreSQL 16 required');
     await db.query('CREATE TEMP TABLE w2_samples (batch int, mode text, provider text, model text, visible_ms float8, ttft_ms float8, total_ms float8, tpot_ms float8, queue_ms float8)');
     const adapter = new AiSdkModelAdapter(fixture.localFetch, { maxRetries: 0 });
@@ -233,6 +239,7 @@ async function main() {
       let first = null, timing = null, text = '', result;
       if (mode === 'sse') {
         result = await adapter.stream(request, connection, undefined, {
+          outputTokenBasis: 'visible_text',
           onText: delta => { if (delta) first ??= performance.now() - start; text += delta; return delta; },
           onTiming: value => { timing = value; },
         });
@@ -259,7 +266,10 @@ async function main() {
         retryCount: timing?.retryCount ?? null };
       if (mode === 'sse') {
         assert(Number.isFinite(row.queueMs) && row.queueMs >= 0);
+        assert(Number.isFinite(row.tpotMs) && row.tpotMs > 0, 'Text-only SSE must have observed positive TPOT');
         assert.equal(row.retryCount, 0);
+      } else {
+        assert.equal(row.tpotMs, null, 'Buffered completion has no visible-token timing denominator');
       }
       if (persist) {
         samples.push(row);
@@ -316,6 +326,9 @@ async function main() {
       assert.equal(row.stages.assemble.count, 0);
       assert.equal(row.stages.total.p95, control.total_ms[1]);
       assert.equal(row.stages.ttft.p95, control.ttft_ms?.[1] ?? null);
+      assert.equal(row.stages.tpot.count, control.mode === 'sse' ? control.n : 0);
+      assert.equal(row.stages.tpot.p95, control.tpot_ms?.[1] ?? null);
+      if (control.mode === 'sse') assert(row.stages.tpot.p95 > 0);
     }
     assert.equal(productionQuantiles.length, 2);
     assert.equal(fixture.sends(), 5 * pairs * 2 + 2);

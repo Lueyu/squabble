@@ -151,6 +151,13 @@ For deliberate desktop recovery, `npm run test:desktop` still covers the bundled
 database, lifecycle and loopback security. It is outside the web-only phase's
 required verification until desktop development is explicitly resumed.
 
+After `npm run build:web`, run `npm run test:team-acceptance` with
+`SQU_ACCEPTANCE_DATABASE_URL` pointing to an explicit PostgreSQL URL on
+`127.0.0.1` whose database name contains `test`. The harness checks the actual
+database identity, creates a fresh schema and restricts sockets to that database
+port and its temporary app listener. Model and local-agent responses are fictional;
+no personal instance or paid provider is used. URL query parameters are rejected.
+
 CI sets seven database integration variables: `BUDGET_TEST_DATABASE_URL`,
 `COUNCIL_TEST_DATABASE_URL`, `AUTH_TEST_DATABASE_URL`,
 `STRATEGY_TEST_DATABASE_URL`, `MEMORY_TEST_DATABASE_URL`,

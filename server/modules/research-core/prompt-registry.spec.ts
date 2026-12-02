@@ -6,7 +6,7 @@ import { isPromptVersion, registeredPrompt, registeredWorkflowPrompt } from './p
 test('prompt stamp is stable id@semver#sha256 of the exact registered template', () => {
   for (const id of ['runtime.final-convergence', 'council.workflow-work', 'council.workflow-review', 'teams.blueprint-planner', 'llm.json-protocol'] as const) {
     const prompt = registeredPrompt(id);
-    assert.equal(prompt.promptVersion, `${id}@${id === 'council.workflow-work' || id === 'council.workflow-review' ? '1.1.0' : '1.0.0'}#${createHash('sha256').update(prompt.template).digest('hex')}`);
+    assert.equal(prompt.promptVersion, `${id}@${id === 'council.workflow-work' ? '1.2.0' : id === 'council.workflow-review' ? '1.1.0' : '1.0.0'}#${createHash('sha256').update(prompt.template).digest('hex')}`);
     assert.ok(isPromptVersion(prompt.promptVersion));
     assert.deepEqual(prompt, registeredPrompt(id));
   }
@@ -37,7 +37,7 @@ const frozenStamps = new Map<string, string>([
   ],
   [
     "council.workflow-work",
-    "council.workflow-work@1.1.0#73b8ddef66310d17f21eee0181e03aeaa52aa42f6fa9146a3b06d57a91419e59"
+    "council.workflow-work@1.2.0#d1085ada50224b768df0ff0cad4d1b8f1d5e248e60c92c6e1ced1738687f91ea"
   ],
   [
     "council.discussion",

@@ -72,7 +72,10 @@ Legacy untyped JSON calls never implicitly authorize a repair.
 Production schema callers include workflow work/review, report-section revisions
 and team blueprint proposals. `validateDelivery` consumes the same structural
 schema and then checks source/pin/date semantics. Team summary execution plans
-retain their separately validated extensible legacy contract: the summary prompt
+are the only API summary compatibility exception, because their extensible
+`executionPlan` is consumed by `readModelExecutionPlan` and cannot be represented
+by a lossless closed schema. Ordinary non-team summaries use the full
+`researchDeliverySchema` and strict response format on capable models. The team summary prompt
 uses the generated core delivery schema, while its execution plan still goes
 through `readModelExecutionPlan`. It is not forced into a closed schema that
 would silently remove proposed strategy fields. Blueprint semantic repair remains
@@ -173,3 +176,19 @@ retain known usage and never enter schema repair. Only `stop` permits ordinary
 text/JSON success (`length` retains its distinct output-limit failure).
 Private receipts also persist the terminal error code so recovery cannot turn a
 filtered but syntactically valid JSON response into an accepted delivery.
+
+Prompt contracts keep the full Zod-derived shape. Summary, batch-review and
+valuation instructions describe investment/evidence semantics only; they do not
+repeat JSON field trees or enums. This retains the 6000-token gate and complete
+short handoff facts without creating a second source of structural truth.
+
+Long derived prompt shapes use explicit primitive aliases and compact object
+notation while retaining the entire schema tree. These aliases affect only the
+prompt description; strict response_format exports the complete provider schema.
+
+Work kinds select derived contracts: core work keeps its optional public details;
+valuation extends core work with its calculator scenario; summary extends core
+work with the full thesis/stance contract. No summary fields are copied into
+ordinary business prompts. Delivery acceptance remains a compatible superset,
+and saved legacy research_delivery receipts keep the original decoder; new core
+work receipts explicitly record research_work_delivery.

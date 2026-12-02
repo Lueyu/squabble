@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { researchDeliverySchema, researchValuationDeliverySchema, researchReviewSchema, researchBatchReviewSchema, reportRevisionSchema } from './council-model-schemas';
+import { researchDeliverySchema, researchWorkDeliverySchema, researchValuationDeliverySchema, researchReviewSchema, researchBatchReviewSchema, reportRevisionSchema } from './council-model-schemas';
 import { candidateBlueprintSchema } from '../teams/team-blueprint-planner.rules';
 import { structuredResponseFormat, decodeStructured, structuredOutputInstruction } from '../research-core/structured-output';
 import { validateDelivery } from './council.tasks';
@@ -20,7 +20,7 @@ test('production delivery and review export their actual Zod acceptance contract
 });
 
 test('all production output contracts emit closed objects with complete required keys and no default/const annotations', () => {
-  const contracts = { delivery: researchDeliverySchema, valuation: researchValuationDeliverySchema, review: researchReviewSchema,
+  const contracts = { work: researchWorkDeliverySchema, delivery: researchDeliverySchema, valuation: researchValuationDeliverySchema, review: researchReviewSchema,
     batch: researchBatchReviewSchema, revision: reportRevisionSchema, blueprint: candidateBlueprintSchema };
   for (const [name, schema] of Object.entries(contracts)) {
     const wire = structuredResponseFormat({ name, schema }, true).json_schema.schema;
@@ -56,4 +56,17 @@ test('valuation decoding retains the calculator scenario and compact prompts kee
   const prompt = structuredOutputInstruction(output);
   assert.match(prompt, /valuationScenario/u);
   assert.ok(prompt.length < 1800, 'do not consume the 6000-token context with JSON Schema metadata');
+});
+
+
+test('work contracts retain optional public details and legacy delivery acceptance remains compatible', () => {
+  const delivery = { conclusion: 'Uncertain', evidenceIds: [], asOf: '2026-12-03', currency: null,
+    units: 'unknown', assumptions: [], gaps: ['Missing evidence'], skillVersions: [],
+    response: { thesis: 'Uncertain', evidencePoints: [], risks: [], nextChecks: [], details: 'Public context' } };
+  assert.equal(researchWorkDeliverySchema.parse(delivery).response.details, 'Public context');
+  assert.equal(validateDelivery({ ...delivery, researchStance: 'balanced' }, new Set(), []).researchStance, 'balanced');
+  const workPrompt = structuredOutputInstruction({ name: 'research_work_delivery', schema: researchWorkDeliverySchema });
+  assert.doesNotMatch(workPrompt, /thesisCandidates|monitorConditions/);
+  const summaryPrompt = structuredOutputInstruction({ name: 'research_delivery', schema: researchDeliverySchema });
+  assert.match(summaryPrompt, /thesisCandidates/); assert.match(summaryPrompt, /monitorConditions/);
 });

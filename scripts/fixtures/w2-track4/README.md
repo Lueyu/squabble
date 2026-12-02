@@ -54,6 +54,21 @@ node node_modules/tsx/dist/cli.mjs --tsconfig tsconfig.node.json --test --test-c
 
 The legacy fixture first creates real encrypted initial/step requests by running f68e779, then consumes the persisted pre-W2 shapes with b4. It asserts unchanged historical request hashes/ciphertexts, no invented stamps, offline settlement of an already-received reservation, and no new model dispatch/publication callback after source revoke/re-enable. An unstamped old Council run requires a newly authorized run; it is never rebased to current authority. Offline-only receipt replay has every new dispatch/tool/approval port explicitly disabled. The parallel fixture pauses one real workflow model intent while its sibling completes and advances shared progress, then verifies that the selected task still completes under its own frozen authority.
 
-After streaming integration, `prefixPackingVersion: 'static-first@1'` selects B1's stable-system-first packing for new Council requests. The earlier b4 `promptPrefixVersion: 1` remains a read-compatible alias on saved requests; it is no longer produced. Requests already saved without either packing version retain their original frozen-first layout, including previously stamped b4 requests. The B3 model-step producer emits one span using the persisted request stamp; unstamped requests retain a null span stamp. Workflow work/review templates advance to 1.1.0 to match B3's supplied schema contracts.
+After streaming integration, `prefixPackingVersion: 'static-first@1'` selects B1's stable-system-first packing for new Council requests. The earlier b4 `promptPrefixVersion: 1` remains a read-compatible alias on saved requests; it is no longer produced. Requests already saved without either packing version retain their original frozen-first layout, including previously stamped b4 requests. The B3 model-step producer emits one span using the persisted request stamp; unstamped requests retain a null span stamp. Workflow review templates use 1.1.0 for B3's supplied schema contracts; work templates advance to 1.2.0 for its compact instructions and summary wording.
 
 Legacy receipt regressions cover the original three-field usage shape, cache-read/reasoning extensions, and cache-write extensions. They use real encrypted f68e779 request/response persistence and PostgreSQL reservation-time rates; cached input retains its discounted rate and an unavailable cache-write tariff keeps cost null.
+
+## PostgreSQL durability settings
+
+Each full benchmark run records effective `environment.postgresSettings.fsync` and `environment.postgresSettings.synchronous_commit` from its actual fixture connection before warmup, then verifies the same settings after all timed A/B loops. Both production versions share that connection. The fixture never changes either setting and retains real SQL, BEGIN/COMMIT, and complete transactions. This round uses the user-controlled disposable PG16 container with fsync disabled and synchronous_commit already off; the JSON records measured values rather than assuming them. This A/B does not test power-loss durability. Earlier measurement JSON remains historical evidence and is not retroactively stamped with today's settings.
+
+## Final combined gateway evidence in Track 4
+
+After both Guard JSON files have been regenerated in the user-scheduled benchmark window, run the combined generator with the explicitly authorized Track 4 database (do not use its default benchmark database):
+
+```powershell
+$env:BENCHMARK_TEST_DATABASE_URL = 'postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_b4_test'
+node node_modules/tsx/dist/cli.mjs --tsconfig tsconfig.node.json scripts/benchmarks/w2-gateway-benchmark.cjs
+```
+
+Keep the default pairs/poll interval for final evidence. Full gates and performance runs are scheduled by the integration owner.

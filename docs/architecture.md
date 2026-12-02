@@ -606,3 +606,9 @@ flows retain their existing dispatch and publication owners, and the strategy,
 channel and ledger flows introduce no additional writer or authorization.
 
 Track4/B3 integration keeps the existing five flows and persistence owners. New Council requests opt into stable-system-first packing through an explicit encrypted request packing version; older stamped or unstamped requests retain their original layout and hash. The existing single model-step observation reads prompt provenance from that request. Unstamped legacy authority runs only reconcile received receipts offline, preserving cache/read/write/reasoning usage and reservation-time pricing, before requiring new authorization. No additional DDL is introduced by Track4.
+Core summary, valuation and review shapes remain fully
+Zod-derived. Long shapes use declared primitive type aliases and a compact object
+grammar; no field, enum or optional branch is dropped. Ordinary API summaries
+use strict decoding; only team summaries with extensible executionPlan retain
+the separately validated compatibility path. Existing five diagram boundaries
+and the complete-request budget gate are unchanged.

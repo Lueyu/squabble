@@ -381,12 +381,20 @@ function summarize(samples: Array<{ sql: number; ms: number }>) {
     minMs: sorted[0] ?? null, maxMs: sorted.at(-1) ?? null, raw: samples };
 }
 
+/** Read effective settings from the same connection used by both production versions. */
+export async function readGuardDurabilitySettings(client: ReturnType<typeof postgres>) {
+  const [settings] = await client`SELECT current_setting('fsync') AS fsync,
+    current_setting('synchronous_commit') AS synchronous_commit`;
+  return { fsync: String(settings.fsync), synchronous_commit: String(settings.synchronous_commit) };
+}
+
 export async function runFullGuardBenchmark(rounds = 5, rowCount = 5000) {
   assert.ok(Number.isInteger(rounds) && rounds >= 5 && rounds <= 20);
   assert.ok(Number.isInteger(rowCount) && rowCount > 0 && rowCount <= 100000);
   const versions = loadGuardVersions();
   try {
     return await withFullGuardFixture(async f => {
+      const postgresSettings = await readGuardDurabilitySettings(f.client);
       const warmup = [];
       for (const path of ['chat', 'workflow'] as const) for (const version of [versions.before, versions.after]) {
         const result = await traceGuardRun(f, version, path);
@@ -409,6 +417,7 @@ export async function runFullGuardBenchmark(rounds = 5, rowCount = 5000) {
             roundGuardP95Ms: selected.map(run => summarize(run.normalSteps.map(step => ({ sql: step.guardSql, ms: step.guardMs }))).p95Ms),
           };
         }) }));
+      assert.deepEqual(await readGuardDurabilitySettings(f.client), postgresSettings, 'A/B durability settings must remain identical throughout the run');
       return { unitDefinitions: {
         normalGuardInvocation: 'One actual non-overlapping foreground ResearchRuntimeService.guard(scope, model) call, including journal.read, actual shouldContinue callbacks and Council assertScope/verify; overlapping calls remain in per-step unions/allGuards.',
         normalModelStepGuards: 'Union of actual guard/heartbeat-journal intervals and SQL indices for an intermediate model step; overlapping SQL counted once, no guessed multiplier. Steps 1-4 of each actual six-step controlled loop.',
@@ -418,7 +427,7 @@ export async function runFullGuardBenchmark(rounds = 5, rowCount = 5000) {
       baselineLoader: { onlyRewrite: versions.loader.onlyRewrite, continuation: versions.loader.continuation, compiler: 'esbuild TypeScript-to-CJS, experimentalDecorators=true; source functions unchanged', cleanup: 'Both temporary source modules are removed in finally.' },
       harness: ['scripts/fixtures/w2-track4/full-guard-benchmark.ts', 'scripts/fixtures/w2-track4/driver-sql-ownership.ts']
         .map(path => ({ path, sha256: sha256(readFileSync(path, 'utf8')) })),
-      environment: { postgresVersion: String((await f.client`SHOW server_version`)[0].server_version), nodeVersion: process.version,
+      environment: { postgresSettings, durabilityScope: 'Both A/B versions use the same connection and unchanged effective settings. Real SQL and complete transactions are retained. This benchmark does not test power-loss durability.', postgresVersion: String((await f.client`SHOW server_version`)[0].server_version), nodeVersion: process.version,
         logicalCpus: require('node:os').availableParallelism(), poolMax: 1, concurrency: 1, datasetRows: rowCount,
         configuration: 'Same owner, model connection, capability and immutable dataset; independent fresh sessions/runs; no team or roster binding.' },
       methodology: { rounds, order: 'Alternating A/B then B/A each round; one warmup loop per path/version excluded.',
