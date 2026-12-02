@@ -51,6 +51,8 @@ export function useResearchStream(sessionId: string | null | undefined, active: 
               latestObserver.current?.onSnapshot?.(snapshot);
               ended = snapshot.status !== 'running' && !snapshot.initializing;
             } else if (frame.event === 'reset') {
+              const recovery = z.object({ cursor: z.string().regex(/^(0|[1-9][0-9]{0,17})$/u) }).safeParse(data);
+              if (recovery.success) { cursor = recovery.data.cursor; setPreviews({}); }
               const reset = z.object({ streamId: z.string() }).safeParse(data);
               if (reset.success) setPreviews(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== reset.data.streamId)));
               else setPreviews({});

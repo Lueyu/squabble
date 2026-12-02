@@ -123,7 +123,7 @@ test('truncated, empty and malformed responses remain charged and fail distinctl
 
 function budgetHarness() {
   const reservations: Array<BudgetReservation & { owner: string; request: ReserveBudgetRequest }> = [];
-  const settlements: Array<{ owner: string; id: string; failed: boolean; charged: number }> = [];
+  const settlements: Array<{ owner: string; id: string; failed: boolean; charged: number; known: boolean; usage: unknown }> = [];
   return { reservations, settlements, service: {
     async reserve(owner: string, request: ReserveBudgetRequest) {
       const inputTokens = estimateInputTokens(request.messages);
@@ -135,22 +135,58 @@ function budgetHarness() {
       return reservation;
     },
     async settle(owner: string, id: string, usage?: unknown, failed = false) {
-      const settled = settleTokenUsage(reservations[Number(id)], failed ? undefined : usage);
-      settlements.push({ owner, id, failed, charged: settled.chargedTokens });
+      // Match the service's explicit pre-execution zero release, not generic
+      // zero-filled provider usage (which remains unknown in settleTokenUsage).
+      const zero = failed && usage && typeof usage === 'object'
+        && 'prompt_tokens' in usage && usage.prompt_tokens === 0
+        && 'completion_tokens' in usage && usage.completion_tokens === 0
+        && (!('total_tokens' in usage) || usage.total_tokens === 0);
+      const settled = zero ? { inputTokens: 0, outputTokens: 0, chargedTokens: 0, known: true }
+        : settleTokenUsage(reservations[Number(id)], failed ? undefined : usage);
+      settlements.push({ owner, id, failed, charged: settled.chargedTokens, known: settled.known, usage });
       return settled;
     },
   } as unknown as LlmBudgetService };
 }
 
-test('LLM retries each reserve and settle separately with one stable task and bounded output', async () => {
+test('503 with completion or usage evidence never retries or falls back and retains unknown cost', async () => {
+  const original = axios.defaults.adapter;
+  try {
+    for (const data of [
+      { choices: [{ message: { content: 'already generated' } }] },
+      { usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+      { usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } },
+    ]) {
+      const harness = budgetHarness();
+      let sends = 0;
+      axios.defaults.adapter = async config => {
+        sends++;
+        return { status: 503, statusText: '', headers: {}, config, data };
+      };
+      await assert.rejects(new LlmService(settings('gpt-4.1'), harness.service).chatFast(
+        [{ role: 'user', content: 'fact' }], 'alice', {
+          taskId: 'ambiguous-503', maxOutputTokens: 5000, fallbackConnectionIds: ['must-not-dispatch'],
+        }), /HTTP 503/);
+      assert.equal(sends, 1);
+      assert.equal(harness.reservations.length, 1);
+      assert.equal(harness.settlements.length, 1);
+      assert.equal(harness.settlements[0].failed, true);
+      assert.equal(harness.settlements[0].usage, undefined);
+      assert.equal(harness.settlements[0].known, false);
+      assert.equal(harness.settlements[0].charged, harness.reservations[0].reservedTokens);
+    }
+  } finally { axios.defaults.adapter = original; }
+});
+
+test('output-free 503 retries with a zero release; success without usage preserves its unknown reservation', async () => {
   const harness = budgetHarness();
-  const service = new LlmService(settings(), harness.service);
+  const service = new LlmService(settings('gpt-4.1'), harness.service);
   const original = axios.defaults.adapter;
   const bodies: Record<string, unknown>[] = [];
   axios.defaults.adapter = async config => {
     bodies.push(JSON.parse(String(config.data)));
-    return { status: bodies.length === 1 ? 503 : 200, statusText: '', headers: {}, config,
-      data: { choices: [{ message: { content: 'OK' } }] } };
+    return { status: bodies.length === 1 ? 503 : 200, statusText: '', headers: { 'retry-after': '0' }, config,
+      data: bodies.length === 1 ? {} : { choices: [{ message: { content: 'OK' } }] } };
   };
   try {
     const result = await service.chatFast([{ role: 'user', content: 'fact' }], 'alice', {
@@ -161,7 +197,13 @@ test('LLM retries each reserve and settle separately with one stable task and bo
     assert.equal(harness.reservations.length, 2);
     assert.ok(harness.reservations.every(row => row.owner === 'alice' && row.taskId === 'run-1'));
     assert.deepEqual(harness.settlements.map(row => row.failed), [true, false]);
+    assert.deepEqual(harness.settlements[0].usage, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
+    assert.equal(harness.settlements[0].known, true);
+    assert.equal(harness.settlements[0].charged, 0);
+    assert.equal(harness.settlements[1].known, false);
+    assert.equal(harness.settlements[1].charged, harness.reservations[1].reservedTokens);
     assert.equal(result.totalTokens, harness.reservations[1].reservedTokens);
+    assert.equal(result.usageKnown, false);
   } finally { axios.defaults.adapter = original; }
 });
 

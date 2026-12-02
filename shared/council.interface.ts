@@ -42,6 +42,7 @@ export interface LlmBudgetUsage {
   recent: Array<{
     id: string; purpose: string; model: string; taskId: string;
     inputTokens: number; outputTokens: number; chargedTokens: number;
+    cachedInputTokens?: number; reasoningTokens?: number; costUsd?: string | null;
     status: string; createdAt: string;
   }>;
 }

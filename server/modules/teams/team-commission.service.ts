@@ -1,3 +1,4 @@
+import { teamModelPricing, readTeamModelPricing } from './team-model-pricing';
 import { readTeamCommissionCost } from './team-cost';
 import { agentWorkingInstructions } from '../../../shared/agent-working-instructions';
 import { Injectable } from '@nestjs/common';
@@ -70,7 +71,7 @@ export class TeamCommissionService {
             const account = await teamAccountPolicySnapshot(tx, owner, binding.accountId);
             const positions = await tx.select().from(paperPositions).where(and(eq(paperPositions.owner, owner), eq(paperPositions.accountId, binding.accountId)));
             const [rates] = await tx.select().from(llmBudgetSettings).where(eq(llmBudgetSettings.owner, owner));
-            const costRates = rates && rates.inputUsdPerMillion !== null && rates.outputUsdPerMillion !== null ? { inputUsdPerMillion: rates.inputUsdPerMillion, outputUsdPerMillion: rates.outputUsdPerMillion } : null;
+            let costRates = teamModelPricing([], rates);
             const inputSnapshot = { account: account.account, positions, policyRevision: account.revision, inputRefs: request.inputRefs, costRates, capturedAt: now.toISOString() };
             const rawPlan: TeamCommissionPlan = 'planMode' in request
                 // zod's .nullable() output infers dataCutoffAt as optional under strict:false;
@@ -80,8 +81,11 @@ export class TeamCommissionService {
                     dataCutoffAt, deadlineAt: request.deadlineAt, supervisorRoleIds: request.supervisorRoleIds, work: request.work as TeamCommissionPlan['work'],
                     parallelism: request.parallelism, conflictResolutions: request.conflictResolutions, budget: request.budget as TeamBudget,
                     workPlanProof: { mode: options.proofMode ?? 'manual_custom', compilerVersion: COMPILER_VERSION, semanticHash: semanticHash(version.config), blueprintHash: null } };
+            const selected = version.config.roles.filter(r => rawPlan.participantRoleIds.includes(r.id));
+            costRates = await readTeamModelPricing(tx, owner, selected, rates);
+            inputSnapshot.costRates = costRates;
+            // Work identities must hash the final frozen pricing snapshot, never an intermediate NULL.
             const plan = compileTeamPlan(version.config, rawPlan, inputSnapshot);
-            const selected = version.config.roles.filter(r => plan.participantRoleIds.includes(r.id));
             const checks = await this.runtime.check(tx, owner, selected);
             if (checks.some(c => c.status !== 'supported'))
                 teamError('TEAM_CAPABILITY_UNAVAILABLE', 'Selected executor capability is not currently verified', { checks });
@@ -175,7 +179,7 @@ export class TeamCommissionService {
             if (account.revision !== preview.guards.accountPolicyRevision)
                 teamError('TEAM_PREVIEW_STALE');
             const [rates] = await tx.select().from(llmBudgetSettings).where(eq(llmBudgetSettings.owner, owner));
-            const costRates = rates && rates.inputUsdPerMillion !== null && rates.outputUsdPerMillion !== null ? { inputUsdPerMillion: rates.inputUsdPerMillion, outputUsdPerMillion: rates.outputUsdPerMillion } : null;
+            const costRates = await readTeamModelPricing(tx, owner, members.map(member => ({ executor: member.executor } as TeamSemanticConfig['roles'][number])), rates);
             if (canonicalHash(costRates) !== canonicalHash((preview.payload.inputSnapshot as Record<string, unknown>).costRates))
                 teamError('TEAM_PREVIEW_STALE', 'Cost rate assumptions changed');
             const roles: TeamSemanticConfig['roles'] = members.map(m => ({ id: m.roleId, departmentId: null, participation: 'enabled', responsibility: m.responsibility, expectedOutput: m.expectedOutput, executor: m.executor,

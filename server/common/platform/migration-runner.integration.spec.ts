@@ -226,17 +226,22 @@ test(
 );
 
 test(
-  'an existing database is adopted without replaying any file',
+  'a genuine old database adopts through 72, executes Wave 2 once, and never replays',
   { skip },
   async () => {
     const { client, name } = await isolatedSchema();
     try {
-      // Simulate a pre-ledger install: the old build already replayed everything.
-      await client.unsafe(schemaSql);
+      // Genuine pre-Wave-2 schema: no billing columns, telemetry dimensions or SSE table.
+      await client.unsafe(schemaSql.split('-- 69_llm_gateway_and_streaming.sql')[0]);
+      const before = await client`select column_name from information_schema.columns where table_schema=current_schema() and table_name='llm_budget_usage' and column_name='cost_usd'`;
+      assert.equal(before.length, 0);
       await client`DELETE FROM ${client(MIGRATION_LEDGER)}`;
       const result = await runStartupMigrations(client);
-      assert.deepEqual(result.applied, []);
-      assert.deepEqual(result.adopted, [...STARTUP_MIGRATIONS]);
+      assert.deepEqual(result.applied, ['69_llm_gateway_and_streaming.sql']);
+      assert.deepEqual(result.adopted, STARTUP_MIGRATIONS.filter(name => name !== '69_llm_gateway_and_streaming.sql'));
+      const columns = await client`select column_name from information_schema.columns where table_schema=current_schema() and table_name='llm_budget_usage' and column_name='cost_usd'`;
+      assert.equal(columns.length, 1);
+      const [wave2] = await client`select applied_at from ${client(MIGRATION_LEDGER)} where name='69_llm_gateway_and_streaming.sql'`;
       assert.deepEqual(result.skipped, []);
       const rows = await client<
         { name: string; checksum: string | null; duration_ms: number | null }[]
@@ -254,6 +259,9 @@ test(
       const again = await runStartupMigrations(client);
       assert.deepEqual(again.adopted, []);
       assert.deepEqual(again.applied, []);
+      assert.ok(again.skipped.includes('69_llm_gateway_and_streaming.sql'));
+      const [replayed] = await client`select applied_at from ${client(MIGRATION_LEDGER)} where name='69_llm_gateway_and_streaming.sql'`;
+      assert.equal(replayed.applied_at.toISOString(), wave2.applied_at.toISOString());
     } finally {
       await dropSchema(client, name);
     }
@@ -405,3 +413,28 @@ test(
     }
   },
 );
+
+
+test('legacy Wave 2 DDL and adoption ledger roll back together when migration fails', { skip }, async () => {
+  const { client, name } = await isolatedSchema();
+  const directory = mkdtempSync(join(tmpdir(), 'squabble-wave2-failure-'));
+  try {
+    await client.unsafe(schemaSql.split('-- 69_llm_gateway_and_streaming.sql')[0]);
+    await client`DELETE FROM ${client(MIGRATION_LEDGER)}`;
+    for (const migration of loadMigrations(dbDir)) {
+      writeFileSync(join(directory, migration.name), migration.sql
+        + (migration.name === '69_llm_gateway_and_streaming.sql' ? '\nSELECT 1 / 0;' : ''));
+    }
+    await assert.rejects(runStartupMigrations(client, { directory }), /division by zero/);
+    const columns = await client`select column_name from information_schema.columns where table_schema=current_schema()
+      and table_name='llm_budget_usage' and column_name='cost_usd'`;
+    assert.equal(columns.length, 0);
+    const ledger = await client`select name from ${client(MIGRATION_LEDGER)}`;
+    assert.equal(ledger.length, 0);
+    const retry = await runStartupMigrations(client);
+    assert.deepEqual(retry.applied, ['69_llm_gateway_and_streaming.sql']);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    await dropSchema(client, name);
+  }
+});

@@ -67,7 +67,9 @@ export class ResearchRuntimeService {
   initialRequest(request: ModelStepRequest, frozenInput: unknown): ModelStepRequest {
     assertFrozenInputSnapshot(frozenInput);
     const complete = clone(request);
-    complete.messages = [{ role: 'system', content: `Frozen owner input (complete holdings and cash):\n${JSON.stringify(frozenInput.payload)}` }, ...complete.messages];
+    complete.messages = [...complete.messages.filter(message => message.role === 'system'),
+      { role: 'system', content: `Frozen owner input (complete holdings and cash):\n${JSON.stringify(frozenInput.payload)}` },
+      ...complete.messages.filter(message => message.role !== 'system')];
     return complete;
   }
 

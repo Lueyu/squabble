@@ -50,36 +50,62 @@ export class ResearchConversationsController {
     response.setHeader('Cache-Control', 'no-cache, no-transform');
     response.setHeader('X-Accel-Buffering', 'no');
     response.flushHeaders();
-    let closed = false, prior = '';
+    let closed = false, prior = '', snapshotState = '';
+    let snapshotAt = 0, observedRevision: number | undefined;
     const openedAt = Date.now();
     const subscription = new AbortController();
     const close = () => { closed = true; subscription.abort(); };
     response.on('close', close);
     try {
       while (!closed && Date.now() - openedAt < 25_000) {
-        // Revalidate full owner/team/source visibility, not just the opening request.
-        await this.conversations.assertStreamVisible(owner, id);
-        const view = await this.conversations.get(owner, id);
-        const events = await journal.read(owner, id, cursor);
-        for (const event of events) {
-          if (closed) break;
-          await writeSse(response, `id: ${event.seq}\nevent: ${event.event_type}\ndata: ${JSON.stringify({ ...event.payload as object, revision: event.revision })}\n\n`, subscription.signal);
-          cursor = String(event.seq);
+        const batch = await journal.readBatch(owner, id, cursor);
+        const stateKey = `${batch.revision}:${batch.status}:${batch.updated_at.toISOString()}`;
+        const sameRevision = observedRevision === batch.revision;
+        let expected = BigInt(cursor) + 1n;
+        const discontinuity = batch.events.some(event => { const gap = BigInt(event.seq) !== expected; expected = BigInt(event.seq) + 1n; return gap; });
+        const missing = batch.cursorAhead || (sameRevision || cursor !== '0') && discontinuity
+          || !batch.events.length && BigInt(batch.latest_seq) > BigInt(cursor);
+        const progressChanged = batch.events.some(event => event.event_type === 'progress' || event.event_type === 'reset');
+        const terminal = batch.status !== 'running' && batch.status !== 'idle';
+        let authorized = false;
+        if (batch.events.length || missing) {
+          // No private data is emitted on a cached opening authorization: source/team revocation is checked for every data batch.
+          await this.conversations.assertStreamVisible(owner, id);
+          authorized = true;
+          if (missing) {
+            cursor = batch.latest_seq;
+            await writeSse(response, `event: reset\ndata: ${JSON.stringify({ cursor, reason: 'replay_gap', revision: batch.revision })}\n\n`, subscription.signal);
+          } else for (const event of batch.events) {
+            if (closed) break;
+            await writeSse(response, `id: ${event.seq}\nevent: ${event.event_type}\ndata: ${JSON.stringify({ ...event.payload, revision: event.revision })}\n\n`, subscription.signal);
+            cursor = event.seq;
+          }
         }
-        const state = JSON.stringify(view);
-        if (state !== prior) {
-          await writeSse(response, `event: snapshot\ndata: ${state}\n\n`, subscription.signal);
-          prior = state;
-        } else await writeSse(response, ': heartbeat\n\n', subscription.signal);
-        if (view.status !== 'running' && !view.initializing && events.length < 200) break;
-        await journal.wait(id, subscription.signal);
+        observedRevision = batch.revision;
+        const pending = !missing && BigInt(cursor) < BigInt(batch.latest_seq);
+        const refresh = !snapshotAt || stateKey !== snapshotState || progressChanged || missing || Date.now() - snapshotAt >= 15_000;
+        let snapshotTerminal = false;
+        // Send available text before any full hydration. Terminal replay drains immediately before its canonical snapshot.
+        if (refresh && !(terminal && pending)) {
+          if (!authorized) await this.conversations.assertStreamVisible(owner, id);
+          const view = await this.conversations.get(owner, id);
+          snapshotTerminal = view.status !== 'running' && !view.initializing;
+          const state = JSON.stringify(view);
+          if (state !== prior) {
+            await writeSse(response, `event: snapshot\ndata: ${state}\n\n`, subscription.signal);
+            prior = state;
+          }
+          snapshotState = stateKey; snapshotAt = Date.now();
+        } else if (!batch.events.length) await writeSse(response, ': heartbeat\n\n', subscription.signal);
+        if ((terminal || snapshotTerminal) && !pending) break;
+        if (!pending) await journal.wait(id, subscription.signal);
       }
     } catch (error) {
       if (!closed && error instanceof HttpException && [400, 403, 404, 409].includes(error.getStatus())) {
         await writeSse(response, 'event: unavailable\ndata: {}\n\n', subscription.signal);
       }
     }
-    finally { response.off('close', close); response.end(); }
+    finally { subscription.abort(); response.off('close', close); response.end(); }
   }
   @NeedLogin() @Get(':id') get(@Req() request: Request, @Param('id') id: string) { return this.conversations.get(request.userContext.userId, id); }
   @NeedLogin() @Post(':id/messages') message(@Req() request: Request, @Param('id') id: string, @Body() input: ResearchConversationMessageInput) { return this.conversations.addMessage(request.userContext.userId, id, input); }

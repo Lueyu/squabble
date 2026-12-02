@@ -1,3 +1,4 @@
+import { httpGatewayCancellation } from '../research-core/gateway-http-cancellation';
 import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, HttpCode } from '@nestjs/common';
 import type { Request } from 'express';
 import { NeedLogin } from '../../common/platform/need-login.decorator';
@@ -183,7 +184,11 @@ export class TeamsController {
     @Param('id')
     id: string,
     @Body()
-    input: unknown) { return this.blueprintPlanner.propose(req.userContext.userId, id, body(req, input)); }
+    input: unknown) {
+    const cancellation = httpGatewayCancellation(req);
+    return this.blueprintPlanner.propose(req.userContext.userId, id, body(req, input), cancellation.signal)
+      .finally(() => cancellation.dispose());
+  }
     @NeedLogin()
     @Post(':id/commissions')
     @HttpCode(202)

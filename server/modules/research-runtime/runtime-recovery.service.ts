@@ -6,6 +6,7 @@ import { councilSessions } from '../../database/council.schema';
 import { libraryEvidenceAvailable } from '../../database/data-library-visibility';
 import { assertSourceVersions } from '../research-artifacts/research-artifacts.rules';
 import type { AgentSourceVersionRef } from '../../../shared/agent-tooling.interface';
+import { LlmBudgetService } from '../llm-budget/llm-budget.service';
 import { RuntimeJournalService } from './runtime-journal.service';
 
 interface RuntimeStatusSource {
@@ -21,7 +22,8 @@ interface RuntimeStatusSource {
 @Injectable()
 export class RuntimeRecoveryService {
   constructor(@Inject(RuntimeJournalService) private readonly journal: RuntimeStatusSource,
-    @Optional() @Inject(DRIZZLE_DATABASE) private readonly db?: PostgresJsDatabase) {}
+    @Optional() @Inject(DRIZZLE_DATABASE) private readonly db?: PostgresJsDatabase,
+    @Optional() private readonly budgets?: LlmBudgetService) {}
 
   private async visible(owner: string, id: string): Promise<void> {
     if (!this.db) return;
@@ -73,5 +75,6 @@ export class RuntimeRecoveryService {
   }
   async recover(owner: string, id: string): Promise<string> { await this.visible(owner, id); return this.journal.recover(owner, id); }
   async cancel(owner: string, id: string): Promise<void> { await this.visible(owner, id); await this.journal.cancel(owner, id); }
-  async closeUnknown(owner: string, id: string): Promise<void> { await this.visible(owner, id); await this.journal.settleUnknown(owner, id); }
+  async closeUnknown(owner: string, id: string): Promise<void> { await this.visible(owner, id); await this.journal.settleUnknown(owner, id);
+    await this.budgets?.reconcileOrphanReservations(owner); }
 }

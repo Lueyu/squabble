@@ -1,11 +1,14 @@
 import { z } from 'zod';
 
 export interface StreamTiming {
+  queueMs?: number;
   requestStartedAtMs: number; firstVisibleTextAtMs: number | null; lastVisibleTextAtMs: number | null;
   ttftMs: number | null; tpotMs: number | null; totalMs: number; retryCount: number;
 }
 export class VisibleTextTiming {
-  readonly requestStartedAtMs = Date.now();
+  private readonly startedAtMs = Date.now();
+  requestStartedAtMs = this.startedAtMs;
+  dispatch(): void { this.requestStartedAtMs = Date.now(); }
   firstVisibleTextAtMs: number | null = null;
   lastVisibleTextAtMs: number | null = null;
   visible(text: string): void {
@@ -20,7 +23,7 @@ export class VisibleTextTiming {
       ttftMs: this.firstVisibleTextAtMs === null ? null : this.firstVisibleTextAtMs - this.requestStartedAtMs,
       tpotMs: denominatorKnown && Number.isSafeInteger(outputTokens) && outputTokens > 1 && this.firstVisibleTextAtMs !== null
         ? (this.lastVisibleTextAtMs - this.firstVisibleTextAtMs) / (outputTokens - 1) : null,
-      totalMs: Date.now() - this.requestStartedAtMs, retryCount };
+      totalMs: Date.now() - this.startedAtMs, retryCount };
   }
 }
 
@@ -30,7 +33,9 @@ const chunkSchema = z.object({
     content: z.string().nullable().optional(), reasoning_content: z.string().nullable().optional(),
     tool_calls: z.array(z.unknown()).optional(),
   }).optional(), finish_reason: z.string().nullable().optional() })).optional(),
-  usage: z.object({ prompt_tokens: z.number(), completion_tokens: z.number(), total_tokens: z.number(),
+  usage: z.object({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional(), total_tokens: z.number().optional(),
+    input_tokens: z.number().optional(), output_tokens: z.number().optional(),
+    cache_creation_input_tokens: z.number().optional(),
     prompt_tokens_details: z.object({ cached_tokens: z.number().optional() }).passthrough().optional(),
     cache_read_input_tokens: z.number().optional(),
     completion_tokens_details: z.object({ reasoning_tokens: z.number().optional() }).passthrough().optional(),
@@ -61,4 +66,35 @@ export async function consumeCompletionStream(body: AsyncIterable<Uint8Array>,
     if (done) break;
   }
   if (!done) throw new Error('MODEL_STREAM_INCOMPLETE');
+}
+
+
+/** Error bodies must be drained under their provider slot before deciding they are unbilled. */
+export async function readGatewayErrorBody(body: ReadableStream<Uint8Array> | null, signal?: AbortSignal): Promise<string> {
+  if (!body) return '';
+  const reader = body.getReader(), decoder = new TextDecoder();
+  const abort = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener('abort', abort, { once: true });
+  let text = '', size = 0;
+  try {
+    signal?.throwIfAborted();
+    while (true) {
+      const chunk = await reader.read(); signal?.throwIfAborted();
+      if (chunk.done) return text + decoder.decode();
+      size += chunk.value.byteLength;
+      if (size > 32_000) throw new Error('MODEL_ERROR_BODY_LIMIT');
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    await reader.cancel().catch(() => {}); reader.releaseLock();
+  }
+}
+export function gatewayBodyHasInferenceEvidence(text: string): boolean {
+  // Truncated/malformed inference receipts cannot prove an unbilled rejection either.
+  if (/data:|"usage"\s*:|"choices"\s*:\s*\[\s*[^\]\s]/u.test(text)) return true;
+  try {
+    const body: unknown = JSON.parse(text);
+    return Boolean(body && typeof body === 'object' && ('usage' in body || 'choices' in body && Array.isArray(body.choices) && body.choices.length));
+  } catch { return false; }
 }

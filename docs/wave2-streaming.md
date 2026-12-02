@@ -12,11 +12,11 @@ Events:
 | --- | --- |
 | `text_delta` | `revision`, `streamId`, `memberId`, `text`, `provisional:true`; a public unverified preview |
 | `progress` | Existing sanitized activity kind, status, member and public summary |
-| `reset` | Clear only the matching stream preview; validation, settlement and publication remain separate |
+| `reset` | Clear a matching preview, or clear stale previews and adopt an explicit `cursor` when replay history is missing; never dispatch |
 | `snapshot` | The existing authenticated conversation projection; no cursor, authoritative saved state |
 | `unavailable` | Empty object; stop subscription after visibility revocation/deletion without exposing diagnostics |
 
-`Last-Event-ID` accepts only a canonical nonnegative decimal string up to 18 digits. Each read batch rechecks current conversation visibility, pinned sources, team scope, owner, deletion and revision. Old revision text is not replayed. A disconnected browser cancels only its subscription. Explicit stop requests reach provider AbortSignal through bounded run/session liveness checks. A reconnect only replays persisted events and then reads current state.
+`Last-Event-ID` accepts only a canonical nonnegative decimal string up to 18 digits. Each indexed event read returns current session status, revision, modification time and the latest cursor in the same query. Every private event or snapshot emission rechecks pinned sources and team scope; light idle reads check owner, deletion and revision without fully hydrating the conversation. Old revision text is not replayed. A disconnected browser cancels only its subscription. Explicit stop requests reach provider AbortSignal through bounded run/session liveness checks. A reconnect only replays persisted events and then reads current state.
 
 Same-process commits wake subscribers immediately. A 750ms bounded wake covers other workers and restart. Snapshots reuse saved public activities and runtime state, so background work is visible without the research UI's former two/three-second polling. The server closes terminal streams after draining pending batches. No model/tool arguments, reasoning delta, credentials or raw validation diagnostics are emitted.
 
@@ -86,3 +86,50 @@ reconnect, duplicate-event rejection, one canonical result, and no additional
 POST commands. All off-origin requests are blocked. `result.json` and screenshots
 are written under `output/playwright/research-streaming/` by default; they are
 local artifacts, not a provider or backend-authentication certification.
+
+
+## Shared gateway admission and billing
+
+`AiSdkModelAdapter.stream` and LlmService use the same provider gateway. Admission
+is held through response-body consumption and aborted-body cleanup, rather than
+being released when headers arrive. Proven pre-execution HTTP rejections can
+back off and re-enter admission; no SDK-owned retry is enabled. Cancellation,
+consumer authority failure and any error after an accepted stream body starts
+remain unknown and cannot authorize retry or fallback, even if a late error
+happens to carry a preconnect-style code.
+
+`queueMs` measures actual time spent awaiting provider admission. `retryCount`
+counts gateway attempts and is carried into the durable model-attempt observation.
+TTFT starts at the actual transport dispatch after queue admission. Streaming uses
+the same stable prompt/cache hints, explicit strict Zod contract and final local
+validation as nonstream calls. Read-cache, cache-creation and reasoning usage remain
+in encrypted runtime receipts and budget settlement. A missing cache-creation
+price remains unknown; it is never silently charged as a free or ordinary-input
+write. Tool-call deltas remain SDK-parsed inputs to the controlled runtime; the SDK
+does not execute tools. Browser reconnect remains a read-only journal operation.
+
+`gateway-stream.spec.ts` covers shared admission contention across both transports,
+held-open bodies, safe retry counts, strict schema streaming, preserved cache/tool
+metadata, cancellation/circuit behavior and misleading midstream socket codes.
+The runtime-loop integration suite also exercises real streamed SDK responses,
+tool receipts, PostgreSQL budget settlement and accepted replay without rebilling.
+
+
+## Event-first delivery and snapshot compensation
+
+The event loop emits authorized replay frames before awaiting a complete conversation
+hydrate. Text-only batches do not trigger hydrate. A full snapshot is read only for
+the initial state, a session status/revision/update, public progress or reset, a replay
+gap, or the 15-second reconciliation fallback. Idle heartbeat iterations perform one
+indexed event/state query and emit only a comment. Source/team authorization is
+rechecked before each private data batch or snapshot, so revocation prevents further
+body output even if the opening subscription was authorized.
+
+Terminal sessions drain remaining replay batches without inter-batch sleeps before
+one canonical snapshot and closure. A missing range or cursor ahead of retained
+history emits an explicit reset cursor and retrieves the canonical state rather
+than replaying an incomplete suffix or restarting inference. The low-frequency
+snapshot also compensates saved messages that lack an event or session update.
+`council-stream.delivery.spec.ts` verifies these behaviors using the standard isolated
+Council test database, including blocked hydrate, idle reads, revocation and terminal
+buffers larger than a single event page.

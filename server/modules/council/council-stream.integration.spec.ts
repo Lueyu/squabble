@@ -63,8 +63,13 @@ test('durable stream serializes concurrent commits, resumes exactly once, isolat
     const cadence = stream.observer(owner, id, 2, 'member-cadence');
     await cadence.onText!('{"content":"immediate');
     await cadence.onText!('timer-flush');
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const timed = await stream.read(owner, id, String(25 + deltas.length));
+    // The timer admits the write after 75ms; PostgreSQL commit latency is independent under parallel test load.
+    const deadline = performance.now() + 2000;
+    let timed = await stream.read(owner, id, String(25 + deltas.length));
+    while (timed.length < 2 && performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      timed = await stream.read(owner, id, String(25 + deltas.length));
+    }
     assert.equal(timed.map(row => (row.payload as {text: string}).text).join(''), 'immediatetimer-flush', 'timer flushes even while upstream is silent');
     await cadence.flush!();
     const blocked = stream.observer(owner, id, 2, 'blocked', async () => { throw new Error('SOURCE_REVOKED'); });

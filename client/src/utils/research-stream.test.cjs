@@ -73,6 +73,8 @@ test('real React hook renders first public text before completion, resumes curso
     assert.equal(connections[1].cursor, '1');
     await React.act(async () => { connections[1].emit(frame('1', 'DUPLICATE')); connections[1].emit(frame('2', 'last')); });
     assert.equal(document.querySelector('p').textContent, '<img src=x>firstlast');
+    await React.act(async () => { connections[1].emit({ event: 'reset', data: JSON.stringify({ cursor: '0', reason: 'replay_gap' }) }); connections[1].emit(frame('1', 'restored after reset')); });
+    assert.equal(document.querySelector('p').textContent, 'restored after reset', 'explicit cursor compensation permits replayed lower IDs after clearing stale previews');
     await React.act(async () => { connections[1].emit({ event: 'snapshot', data: JSON.stringify({ id: 'fixture', revision: 1, status: 'completed', messages: [] }) }); connections[1].resolve(); });
     assert.equal(document.querySelector('p').textContent, ''); assert.equal(updates.at(-1).status, 'completed');
     await React.act(async () => { root.render(React.createElement(Host, { id: 'new-session' })); });

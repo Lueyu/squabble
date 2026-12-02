@@ -18,6 +18,8 @@ export interface ModelStepRequest {
   toolChoice?: 'auto' | 'none';
   /** Only an explicitly configured connection capability may select this protocol. */
   jsonActionMode?: boolean;
+  /** Explicit compatible-gateway hint only; this adapter still uses OpenAI chat completions. */
+  promptCaching?: boolean;
 }
 export type ModelStepTransportErrorKind =
   | 'pre_execution_rejected'
@@ -48,11 +50,12 @@ export class ModelStepTransportError extends Error {
   }
 }
 export interface ModelStepUsage {
-  cachedInputTokens?: number | null;
-  reasoningTokens?: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
+  cachedInputTokens?: number | null;
+  reasoningTokens?: number | null;
+  cacheCreationInputTokens?: number | null;
 }
 export interface ModelStepResult {
   text: string;

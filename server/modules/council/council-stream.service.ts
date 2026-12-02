@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { EventEmitter } from 'node:events';
 import { assertTeamExecutionFence } from '../../database/team-context';
 import { councilSessions } from '../../database/council.schema';
@@ -8,6 +9,12 @@ import type { PostgresJsDatabase } from '../../common/platform';
 import { PublicJsonStream } from '../research-core/public-json-stream';
 import type { ModelStreamObserver } from '../research-core/model-step.interface';
 import { randomUUID } from 'node:crypto';
+
+const streamBatchSchema = z.object({ revision: z.number().int(), status: z.enum(['idle','running','completed','paused','failed']),
+      updated_at: z.coerce.date(), latest_seq: z.string().regex(/^\d+$/u), events: z.array(z.object({
+        seq: z.string().regex(/^\d+$/u), revision: z.number().int(), event_type: z.enum(['text_delta','progress','reset']),
+        payload: z.record(z.string(), z.unknown()),
+      })) });
 
 export function streamCursor(value: unknown): string {
   if (value === undefined || value === '') return '0';
@@ -84,17 +91,25 @@ export class CouncilStreamService {
       signal.addEventListener('abort', done, { once: true });
     });
   }
+  /** One indexed read supplies both replay data and the lightweight state used by idle subscribers. */
+  async readBatch(owner: string, sessionId: string, cursor: string) {
+    cursor = streamCursor(cursor);
+    const [row] = await this.db.execute(sql`select s.revision,s.status,s.updated_at,
+      coalesce((select max(e.seq) from council_stream_events e where e.session_id=s.id),0)::text as latest_seq,
+      coalesce((select jsonb_agg(jsonb_build_object('seq',e.seq::text,'revision',e.revision,
+        'event_type',e.event_type,'payload',e.payload) order by e.seq) from (
+          select seq,revision,event_type,payload from council_stream_events
+          where owner=${owner} and session_id=s.id and seq>${cursor}::bigint and revision=s.revision
+          order by seq limit 200
+        ) e),'[]'::jsonb) as events
+      from council_sessions s where s.owner=${owner} and s.id=${sessionId}::uuid and s.deleted_at is null`);
+    if (!row) throw new NotFoundException('Research conversation not found');
+    const batch = streamBatchSchema.parse(row);
+    return { ...batch, cursorAhead: BigInt(cursor) > BigInt(batch.latest_seq) };
+  }
   async read(owner: string, sessionId: string, cursor: string) {
-    return this.db.transaction(async tx => {
-      const rows = await tx.execute(sql`select revision,status from council_sessions where owner=${owner}
-        and id=${sessionId}::uuid and deleted_at is null for share`);
-      if (!rows.length) throw new NotFoundException('Research conversation not found');
-      const [latest] = await tx.execute(sql`select coalesce(max(seq),0)::text as seq from council_stream_events where session_id=${sessionId}::uuid`);
-      if (BigInt(cursor) > BigInt(String(latest.seq))) throw new BadRequestException('STREAM_CURSOR_AHEAD');
-      const events = await tx.execute(sql`select seq::text,revision,event_type,payload from council_stream_events
-        where owner=${owner} and session_id=${sessionId}::uuid and seq>${cursor}::bigint
-        and revision=${rows[0].revision} order by council_stream_events.seq limit 200`);
-      return events;
-    });
+    const batch = await this.readBatch(owner, sessionId, cursor);
+    if (batch.cursorAhead) throw new BadRequestException('STREAM_CURSOR_AHEAD');
+    return batch.events;
   }
 }

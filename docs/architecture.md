@@ -24,6 +24,20 @@ The development phase is Web-only. Desktop code remains for manual recovery; ord
 
 ## Module ownership
 
+Wave 2 gateway review against `f68e779`: all five flows retain their existing
+owner/source, publication, strategy and ledger writers. Within `research-core`,
+standard completions and SDK steps now share provider admission, circuit and
+abortable backoff primitives. Only proven pre-execution rejection permits retry
+or an explicit owner-scoped fallback chain; unknown paid outcomes retain their
+charge and stop. Zod schemas used by workflow decoding also own delivery
+structure validation; citation/pin checks remain in Council. Report revisions
+and blueprint proposals use typed decoding, with HTTP abort propagated for
+synchronous proposals. Model-attempt timing and separate task-kind schema
+validation spans are metadata-only. These are refinements inside the existing
+core-to-model and core-to-capture edges, so no new diagram ownership edge is
+needed. Full integration gates and B3 storage remain maintainer-owned. See
+[ADR 0003](adr/0003-at-most-once-billing-vs-gateway-failover.md).
+
 | Boundary | Responsibility | Dependency direction |
 |---|---|---|
 | `research-core` | Model calls, financial evidence/source adapters and portfolio context | Shared infrastructure; never imports current or retained orchestration |
@@ -560,3 +574,17 @@ stream through `TeamCommissionProgress`. It refreshes owned commission projectio
 on saved snapshots and keeps existing delivery/decision writers unchanged. All five
 flows retain the same authority boundaries; the added edge is a client read of the
 existing research projection, not a new dispatch or publication path.
+### Wave 2 Track 1 accounting review (2026-12-02)
+
+Reviewed f68e779 plus Track1 changes against all five flows. Flow1 retains the same providers and persistence owners; the offline model registry/tokenizer belongs to llm-budget. Flow2 packs static rules, frozen facts and dynamic tasks under the selected model/user limits, stores encrypted response usage, then settles against reservation-time rates. Team dispatch rechecks the monetary ceiling including its new reservation in the same transaction. Explicit terminal orphan reconciliation retains unknown charges and cannot dispatch. Flows3–5 retain strategy, channel publication and real-ledger authority; no new writer or route is introduced. The existing diagram edges remain valid. See [gateway accounting details](agent-tooling.md#wave-2-model-budgets-and-cached-usage). Migration69 is additive and follows the old72 adoption baseline; integration owns final SSE/telemetry DDL and release gates.
+
+
+Streaming and nonstream model calls share provider admission and circuit state.
+For incremental SDK responses, the lease extends through full body consumption or
+abort cleanup. Only proven pre-execution failures can re-enter admission; a late
+stream error cannot become a retry or fallback based on its socket code. Actual
+queue waiting and gateway retries are observed on the same durable model step.
+Cache-read, cache-write and reasoning receipts survive the runtime journal and
+settlement path; unknown write tariffs stay unknown. The research and system
+flows retain their existing dispatch and publication owners, and the strategy,
+channel and ledger flows introduce no additional writer or authorization.

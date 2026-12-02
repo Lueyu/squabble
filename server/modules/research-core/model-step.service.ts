@@ -68,7 +68,7 @@ export class ModelStepService implements ModelStepPort {
           agentId: identity.memberId, agentName: null, provider: new URL(connection.baseUrl).origin,
           model: result?.reportedModel ?? null, configuredModel: request.model, executionMode: 'api',
           startedAt: startedAt.toISOString(), completedAt: new Date().toISOString(), durationMs: null,
-          guardMs, assembleMs, promptVersion, ttftMs: timing?.ttftMs ?? null, tpotMs: timing?.tpotMs ?? null,
+          queueMs: timing?.queueMs ?? null, guardMs, assembleMs, promptVersion, ttftMs: timing?.ttftMs ?? null, tpotMs: timing?.tpotMs ?? null,
           totalMs: performance.now() - start, retryCount: timing?.retryCount ?? null,
           inputTokens: result?.usage?.inputTokens ?? null, outputTokens: result?.usage?.outputTokens ?? null,
           totalTokens: result?.usage?.totalTokens ?? null, cachedInputTokens: result?.usage?.cachedInputTokens ?? null,
