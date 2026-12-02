@@ -458,6 +458,7 @@ test('filtered, refused, missing or unknown finish reasons reject valid JSON wit
   try {
     for (const reason of ['content_filter', 'refusal', 'safety', 'tool_calls', 'unexpected_abort', null, undefined, 'stop-refusal']) {
       const f = fixture(); let sends = 0; let executed = 0; const receipts: number[] = [];
+      const receiptErrors: Array<string | undefined> = [];
       axios.defaults.adapter = async config => {
         sends++; const result = response(config);
         return { ...result, data: { ...result.data, choices: [{
@@ -467,10 +468,14 @@ test('filtered, refused, missing or unknown finish reasons reject valid JSON wit
       };
       await assert.rejects(f.service.chatFastJSON(messages, 'owner', { fallbackConnectionIds: ['fallback'],
         structuredOutput: { name: 'decision', schema: z.object({ answer: z.string() }), repair: true },
-        onExecuted: () => { executed++; }, onResponseReceived: async receipt => { receipts.push(receipt.totalTokens); },
+        onExecuted: () => { executed++; }, onResponseReceived: async receipt => {
+          receipts.push(receipt.totalTokens); receiptErrors.push(receipt.responseErrorCode);
+        },
       }), /LLM_OUTPUT_REJECTED|LLM_FINISH_REASON_UNKNOWN/);
       assert.equal(sends, 1); assert.equal(f.settlements.length, 1); assert.equal(f.settlements[0].failed, false);
       assert.deepEqual(receipts, [12]); assert.equal(executed, 0);
+      assert.deepEqual(receiptErrors, [['content_filter', 'refusal', 'safety', 'stop-refusal'].includes(reason ?? '')
+        ? 'LLM_OUTPUT_REJECTED' : 'LLM_FINISH_REASON_UNKNOWN']);
     }
   } finally { axios.defaults.adapter = original; }
 });

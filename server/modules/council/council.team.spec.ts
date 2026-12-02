@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { teamCouncilMembers, teamTaskPlan, dependentTeamWorkKeys, parseSavedTeamResponse } from './council.team';
+
+test('saved billed rejection cannot become a successful JSON delivery on recovery', () => {
+  for (const responseErrorCode of ['LLM_OUTPUT_REJECTED', 'LLM_FINISH_REASON_UNKNOWN', 'LLM_OUTPUT_LIMIT']) {
+    assert.throws(() => parseSavedTeamResponse({ text: '{"ok":true}', responseErrorCode }), { message: responseErrorCode });
+    assert.throws(() => parseSavedTeamResponse({ data: { ok: true }, responseErrorCode }), { message: responseErrorCode });
+  }
+});
 import { validateDelivery } from './council.tasks';
 import type { TeamExecutionContext } from '../../../shared/team-workspace.interface';
 

@@ -60,7 +60,7 @@ export interface LlmCallOptions {
   /** Runs after a committed reservation, immediately before transport. Failure prevents transport and releases that reservation. */
   onDispatch?: () => Promise<void>;
   /** Private durable response receipt, before JSON validation; never a telemetry/progress payload. */
-  onResponseReceived?: (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean }) => Promise<void>;
+  onResponseReceived?: (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }) => Promise<void>;
   /** Explicit server-owned correlation; never inferred from arbitrary task identifiers. */
   telemetryContext?: { sessionId: string; revision: number; cycleId: string; memberId?: string; parentId?: string };
 }
@@ -488,6 +488,11 @@ export class LlmService {
             throw error;
           }
           const choice = result?.choices?.[0];
+          const refusal = choice?.message?.refusal;
+          const responseErrorCode = choice?.finish_reason === 'length' ? 'LLM_OUTPUT_LIMIT'
+            : refusal !== undefined && refusal !== null && refusal !== ''
+              || ['content_filter', 'safety', 'refusal'].includes(choice?.finish_reason ?? '') ? 'LLM_OUTPUT_REJECTED'
+              : choice?.finish_reason !== 'stop' ? 'LLM_FINISH_REASON_UNKNOWN' : undefined;
           const completedAt = new Date().toISOString();
           const known = usage.known === true;
           const rawCached = usage.cachedInputTokens ?? result?.usage?.prompt_tokens_details?.cached_tokens ?? result?.usage?.prompt_cache_hit_tokens;
@@ -506,6 +511,7 @@ export class LlmService {
             // if cancellation arrived while accounting was awaiting the DB.
             await options.onResponseReceived?.({ content: typeof choice?.message?.content === 'string' ? choice.message.content : '',
               totalTokens: usage.chargedTokens, usageKnown: known,
+              ...(responseErrorCode ? { responseErrorCode } : {}),
               ...(options.structuredOutput ? { schemaName: options.structuredOutput.name,
                 strictJsonSchema: capabilities.supportsJsonSchema } : {}) });
             await checkCompletionAllowed(options);
@@ -523,7 +529,6 @@ export class LlmService {
             captureTelemetry(this.telemetry, userId, { ...callSpan, completedAt, status: 'failed', errorCode: 'LLM_OUTPUT_LIMIT' });
             throw new ModelResponseError('LLM_OUTPUT_LIMIT');
           }
-          const refusal = choice?.message?.refusal;
           if (refusal !== undefined && refusal !== null && refusal !== ''
             || ['content_filter', 'safety', 'refusal'].includes(choice?.finish_reason ?? '')) {
             captureTelemetry(this.telemetry, userId, { ...observed, status: 'failed', errorCode: 'LLM_OUTPUT_REJECTED' });
