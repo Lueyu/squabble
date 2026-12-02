@@ -35,7 +35,7 @@ import type { MemoryContextInventory } from '../../../shared/research-memory.int
 import { threadPromptContext, isPortfolioThread, hasThreadContext } from './council.thread';
 import { assertCouncilRosterMember, readCouncilRosterMemory } from './council.roster';
 import { CouncilToolRuntimeService, ResearchRuntimeSuspended } from './council-tool-runtime.service';
-import { parseSavedTeamResponse } from './council.team';
+import { parseSavedTeamResponse, TEAM_SUMMARY_PARSER_VERSION } from './council.team';
 
 type Session = typeof councilSessions.$inferSelect;
 export interface WorkflowOutput { delivery?: ResearchDelivery; review?: { accepted: boolean; feedback: string };
@@ -459,6 +459,7 @@ export class CouncilWorkflowExecutor {
         taskId: row.taskId, purpose: `council:${task.key}:${attempt.kind}:${member.id}`, maxOutputTokens: review ? batch.length ? 1000 : 600 : 2400,
         ...(teamContext ? { onResponseReceived: async (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }) => {
           await this.deps.store.markRemote(row, task, attempt.id, { savedResponse: { text: response.content,
+            ...(task.key === 'summary' && !review ? { parserVersion: TEAM_SUMMARY_PARSER_VERSION } : {}),
             ...(response.responseErrorCode ? { responseErrorCode: response.responseErrorCode } : {}),
             ...(response.schemaName ? { schemaName: response.schemaName, strictJsonSchema: response.strictJsonSchema } : {}) },
             tokens: response.totalTokens, externalUsageUnknown: response.usageKnown === false });

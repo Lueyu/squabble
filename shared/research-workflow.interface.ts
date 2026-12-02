@@ -24,7 +24,7 @@ export interface ResearchDelivery {
 }
 export interface ResearchTaskAttempt {
   /** Private saved provider result for local re-validation; never included in telemetry. */
-  savedResponse?: { data?: unknown; text?: string; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string };
+  savedResponse?: { data?: unknown; text?: string; parserVersion?: 'complete-json@1'; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string };
   libraryReferences?: import('./data-library.interface').DataLibraryReference[];
   memory?: MemoryContextInventory;
   id: string; revision: number; kind: 'work' | 'review'; startedAt: string; finishedAt?: string;
