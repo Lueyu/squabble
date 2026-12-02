@@ -4,6 +4,8 @@ import type { TaskPlan } from './council.tasks';
 import { decodeStructured } from '../research-core/structured-output';
 import { researchDeliverySchema, researchWorkDeliverySchema, researchValuationDeliverySchema, researchReviewSchema, researchBatchReviewSchema } from './council-model-schemas';
 
+export const TEAM_SUMMARY_PARSER_VERSION = 'complete-json@1';
+
 /** An upstream retry invalidates its transitive dependents, including an old accepted summary. */
 export function dependentTeamWorkKeys(tasks: Array<{ workKey?: string | null; dependencyWorkKeys?: string[] }>, selected: string): Set<string> {
   const result = new Set([selected]);
@@ -15,9 +17,10 @@ export function dependentTeamWorkKeys(tasks: Array<{ workKey?: string | null; de
   return result;
 }
 
-export function parseSavedTeamResponse(saved: { data?: unknown; text?: string; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }): unknown {
+export function parseSavedTeamResponse(saved: { data?: unknown; text?: string; parserVersion?: string; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }): unknown {
   if (saved.responseErrorCode) throw new Error(saved.responseErrorCode);
-  if (saved.data !== undefined && saved.data !== null) return saved.data;
+  if (saved.parserVersion !== undefined && saved.parserVersion !== TEAM_SUMMARY_PARSER_VERSION) throw new Error('LLM_INVALID_JSON');
+  if (saved.parserVersion === undefined && saved.data !== undefined && saved.data !== null) return saved.data;
   if (saved.schemaName) {
     const schemas = { research_work_delivery: researchWorkDeliverySchema, research_delivery: researchDeliverySchema, research_valuation_delivery: researchValuationDeliverySchema,
       research_review: researchReviewSchema, research_batch_review: researchBatchReviewSchema };
@@ -26,6 +29,12 @@ export function parseSavedTeamResponse(saved: { data?: unknown; text?: string; s
     if (parsed.diagnostics.length) throw new Error('LLM_INVALID_JSON');
     return parsed.data;
   }
+  if (saved.parserVersion === TEAM_SUMMARY_PARSER_VERSION) {
+    const parsed = decodeStructured(saved.text ?? '');
+    if (parsed.diagnostics.length) throw new Error('LLM_INVALID_JSON');
+    return parsed.data;
+  }
+  // Unversioned receipts keep their historical extraction semantics.
   const text = (saved.text ?? '').trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
   try { return JSON.parse(text); }
   catch {

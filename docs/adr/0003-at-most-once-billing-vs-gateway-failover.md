@@ -29,7 +29,7 @@ as a distributed quota; persistent owner budgets remain authoritative.
 | Authentication / malformed request rejection | Confirmed zero only when no inference evidence exists | Stop; do not hide configuration failures with fallback |
 | Timeout, reset, write failure, post-dispatch abort, other ambiguous transport failure | `failed_unknown`; retain the reservation ceiling | Never resend or fallback |
 | Error HTTP status containing completion/usage evidence | `failed_unknown` | Never resend or fallback |
-| Complete response with invalid structure | Settle the completed inference using reported usage | No transport retry; a separately authorized repair may run |
+| Complete response with invalid structure | Settle the completed inference using reported usage | No transport retry; only an authorized non-team field repair may run |
 | Accounting or dispatch guard failure | Preserve the ledger's authoritative state | Never resend or fallback |
 
 Every actual standard transport attempt obtains its own reservation. Retry and
@@ -61,13 +61,26 @@ such as evidence ownership, pinned skill hashes, DAG validity and final
 publication authority remain with their business owners.
 
 `structuredOutput.repair: true` authorizes at most one new generation only after
-a completed, known-usage response from a non-strict provider fails validation.
+a completed, known-usage response from a non-strict provider has only identifiable
+field-level validation failures. Every Zod issue must have a nonempty field path;
+syntax errors, root-level constraints/types and mixed root/field failures do not
+authorize a new generation. The original response and measured charge remain
+available for local recovery in each of those cases.
 Both generations are charged, share the task budget, and preserve private
 response receipts before validation. A repair uses a distinct `:json-repair`
 purpose. Field paths and Zod issue codes form the diagnostics; no private
 values enter telemetry. A strict-provider violation, unknown usage, cancellation,
 budget denial, receipt persistence failure or an invalid second answer stops.
 Legacy untyped JSON calls never implicitly authorize a repair.
+
+Paid team work and reviews always disable gateway schema repair, even for a
+valid JSON document with a wrong field type such as `accepted: "yes"`. Their
+commission state machine owns user-authorized `retry_work` / `retry_review` and
+its finite paid revision allowance. An invalid answer preserves the first raw
+receipt and that inference's measured fee. Status checks and local reparsing
+cannot spend another call; an exhausted allowance denies an explicitly requested
+paid retry as well. Non-team callers may still explicitly authorize the bounded
+field-level repair above.
 
 Production schema callers include workflow work/review, report-section revisions
 and team blueprint proposals. `validateDelivery` consumes the same structural
@@ -138,7 +151,16 @@ the full wire schema's metadata in the input context. The valuation task uses a
 specific schema that retains its metric/multiples for the server calculator.
 Raw team receipts record the schema name and strict-wire null mode; local
 recovery uses the same decoder, preserving the no-replay boundary across a crash.
-Old receipts without this metadata keep their existing parsing semantics.
+New API team summary receipts additionally persist the server-owned marker
+`parserVersion: complete-json@1` before decoding. Summary delivery remains extensible, so this
+version uses `decodeStructured` without a closed schema on both initial decode
+and local recovery. It accepts a complete JSON document or complete JSON fence,
+never an object extracted from surrounding prose. Recovery rechecks the stored
+original text even when a derived `data` value exists. Unknown parser versions
+fail closed. Old unversioned receipts retain their historical data/extraction
+behavior; existing schema-tagged receipts keep their schema and strict-wire mode.
+The marker is server-owned receipt metadata, not model-supplied diagnostics;
+field diagnostics remain bounded to 12 paths and issue codes without values.
 
 Retry-After waits retain a deadline and split durations above Node's signed
 32-bit timer range into bounded chunks. Saturated concurrency uses 50ms waits
