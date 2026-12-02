@@ -1,6 +1,6 @@
 # Wave 2 gateway latency and token accuracy
 
-Generated from a completed offline run: **2026-12-02T20:56:46.799Z**.
+Generated from a completed offline run: **2026-12-02T21:11:19.337Z**.
 
 **Verdict:** controlled loopback SSE exposes text before buffered completion plus polling. The fixed text-only corpus passes the ≤10% per-case error gate against an independent offline tokenizer. Two published provider receipts check the original English requests.
 
@@ -14,7 +14,7 @@ node node_modules/tsx/dist/cli.mjs --tsconfig tsconfig.node.json scripts/benchma
 
 Python must have `tiktoken==0.13.0` and its `o200k_base` vocabulary already cached; the oracle disables sockets and fails rather than download missing assets. Runtime dependencies are the checkout's `tsx`, `pg` and actual B2 `js-tiktoken` dependency. No package installation occurs in this harness.
 
-The default database is `postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_bench_test`. Set `BENCHMARK_TEST_DATABASE_URL` to use another explicitly authorized loopback database whose name contains `test`. This run used `squabble_w2_b3_test`. The database must already exist on disposable PG16; the script does not provision or connect to another database. It verifies database identity and server major version, creates a connection-local TEMP table and drops it automatically on disconnect. It performs no application migrations, truncation, or persistent schema changes. Fixture HTTP binds only 127.0.0.1 on an ephemeral port; injected transport rejects every other origin and redirects. No dotenv, credentials, external models, provider traffic, or paid requests are needed.
+The default database is `postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_bench_test`. Set `BENCHMARK_TEST_DATABASE_URL` to use another explicitly authorized loopback database whose name contains `test`. This run used `squabble_w2_b4_test`. The database must already exist on disposable PG16; the script does not provision or connect to another database. It verifies database identity and server major version, creates a connection-local TEMP table and drops it automatically on disconnect. It performs no application migrations, truncation, or persistent schema changes. Fixture HTTP binds only 127.0.0.1 on an ephemeral port; injected transport rejects every other origin and redirects. No dotenv, credentials, external models, provider traffic, or paid requests are needed.
 
 The script writes `scripts/benchmarks/w2-gateway-evidence.json` and this report. The harness checks its measured source files for changes during the timed run. Missing APIs, DB, reference vocabulary, malformed output and accuracy failures are not skipped. Run with `--poll-ms 250` only for a fast smoke check; that is a different polling scenario and replaces the report. Defaults are the acceptance scenario.
 
@@ -28,19 +28,19 @@ This is an adapter/consumer benchmark, **not** the authenticated research contro
 
 | Mode | n | Consumer visible p50 / p95 / p99 ms | Adapter TTFT p50 / p95 / p99 ms | Adapter total p50 / p95 / p99 ms | Synthetic TPOT p50 / p95 / p99 ms | Provider admission p50 / p95 / p99 ms |
 |---|---:|---|---|---|---|---|
-| poll | 20 | 2012.130 / 2028.393 / 2036.660 | unknown | 141.906 / 173.479 / 178.372 | unknown | unknown |
-| sse | 20 | 56.091 / 100.892 / 100.946 | 53.000 / 88.500 / 96.100 | 240.639 / 322.148 / 373.967 | 12.500 / 18.041 / 22.808 | 0.022 / 0.144 / 1.409 |
+| poll | 20 | 2014.669 / 2024.800 / 2025.744 | unknown | 144.223 / 168.059 / 188.131 | unknown | unknown |
+| sse | 20 | 54.587 / 62.931 / 95.151 | 50.500 / 60.050 / 91.210 | 220.691 / 266.212 / 307.855 | 12.500 / 14.550 / 14.619 | 0.026 / 0.069 / 0.076 |
 
 | Mode | Five batch visible p50 values (ms) | Median batch p50 | Batch p50 range |
 |---|---|---:|---|
-| poll | 2010.583, 2010.857, 2014.889, 2012.130, 2015.652 | 2012.130 | 2010.583–2015.652 |
-| sse | 95.833, 57.730, 54.923, 53.898, 54.767 | 54.923 | 53.898–95.833 |
+| poll | 2013.799, 2022.070, 2016.341, 2006.801, 2013.848 | 2013.848 | 2006.801–2022.070 |
+| sse | 53.061, 57.361, 54.629, 54.315, 51.033 | 54.315 | 51.033–57.361 |
 
 Limiter: the imposed gateway delays and fixed polling interval dominate. The shared Windows development host is not isolated; sides alternate to reduce drift. Node v24.16.0, 8 logical CPUs, PG version number 160015. Windows load average is unavailable. Small samples support this fixture comparison, not stable production p99/SLO estimates. No throughput or concurrency-capacity claim is made.
 
 ## B2 independent token accuracy
 
-Reference: Python `tiktoken 0.13.0`, `o200k_base`. Implementation under test: B2's actual `estimateInputTokens(messages, model)` and `countTextTokens(text, model)`, backed by JS tokenizer. The oracle runs in a separate process, imports no application code, and never receives estimated counts. Its vocabulary SHA-256 is `f406a602251cf270bb965e4396fde1106a8abe16a05f54106837001eca781a2d`. Corpus SHA-256: `b68a9a0590de1ba8a13e57721afb898b64adc3689ebf9f2a25663131967e29e3`.
+Reference: Python `tiktoken 0.13.0`, `o200k_base`. Implementation under test: B2's actual `estimateInputTokens(messages, model)` and `countTextTokens(text, model)`, backed by JS tokenizer. The oracle runs in a separate process, imports no application code, and never receives estimated counts. Its vocabulary SHA-256 is `f406a602251cf270bb965e4396fde1106a8abe16a05f54106837001eca781a2d`. Corpus SHA-256: `5010cdc49d524e249151e2979b3d4745b74bb442b4ccf0b9567de77fb1417efc`.
 
 12 fixed synthetic cases cover Chinese, English, mixed financial ratios, tables, JSON, risk constraints, citations, Unicode, multi-turn history and long repeated documents. No private data. Corpus was frozen before results; no correction factor was fitted. Three registry entries (gpt-4o, gpt-4.1, o3-mini) yield 36 comparisons but share one encoding: they are not 36 independent model families. Raw per-case content-only and chat counts are retained in the evidence asset. Content-only BPE counts are independently checked in addition to chat estimates.
 
@@ -87,7 +87,7 @@ Actual B2 `usageCostUsd` calculates cold/warm costs, independently cross-checked
 
 ## B3 PostgreSQL quantiles and stage limits
 
-Actual measured sample INSERT round-trip p50 / p95 / p99: **15.141 / 33.756 / 43.066 ms**. These measure TEMP-table writes, not Guard queries. The benchmark executes this SQL on PG16:
+Actual measured sample INSERT round-trip p50 / p95 / p99: **7.057 / 29.066 / 33.831 ms**. These measure TEMP-table writes, not Guard queries. The benchmark executes this SQL on PG16:
 
 ```sql
 SELECT mode, provider, model, count(*)::int AS n,
@@ -99,13 +99,23 @@ SELECT mode, provider, model, count(*)::int AS n,
       FROM w2_samples GROUP BY mode, provider, model ORDER BY mode;
 ```
 
-The harness also executes the actual B3 `aggregateGatewayStages` function through Drizzle SQL compilation on a connection-local TEMP `telemetry_spans` relation populated with the measured samples. Both provider/model groups must match the control query's counts and p95 Total/TTFT/TPOT values exactly. Every text-only SSE sample must have positive TPOT; production PG TPOT count must equal the SSE sample count with positive p95. Buffered TPOT remains NULL with zero observed samples. Its measured query round-trip is **32.426 ms** (one observation, not a performance distribution). Compiled production SQL and returned stage values are in the evidence JSON.
+The harness also executes the actual B3 `aggregateGatewayStages` function through Drizzle SQL compilation on a connection-local TEMP `telemetry_spans` relation populated with the measured samples. Both provider/model groups must match the control query's counts and p95 Total/TTFT/TPOT values exactly. Every text-only SSE sample must have positive TPOT; production PG TPOT count must equal the SSE sample count with positive p95. Buffered TPOT remains NULL with zero observed samples. Its measured query round-trip is **7.599 ms** (one observation, not a performance distribution). Compiled production SQL and returned stage values are in the evidence JSON.
 
 This validates the real aggregation function, but not TelemetryService's authorization filters or application persistence/migration path: the synthetic visibility predicate is TRUE. The stream observer supplies actual provider admission time and retry count. Guard and Assemble have zero observed samples in this adapter-only workload. The production query must return the observed admission sample count and p95. The measured adapter timing callback supplies TTFT/TPOT/Total. The telemetry integration suite exercises persistence, authorization and the model-stage denominators on application tables.
 
 ## A9 Guard and intermediate model step
 
-The Guard fixture joins this report with the context and Guard changes.
+The fixture uses 5000 frozen rows and 5 measured rounds per path. It counts actual PostgreSQL statements, including transaction boundaries. The intermediate-step rows cover steps 1–4 of accepted six-step runs. The offline step includes journal operations and the fixture response. Freeze and final acceptance retain their full validation.
+
+| Measured boundary | Samples per version | Before SQL | After SQL | Before p50 / p95 ms | After p50 / p95 ms |
+|---|---:|---:|---:|---:|---:|
+| Dataset and source check alone | 30 | 5 | 1 | 42.037 / 62.018 | 18.790 / 31.360 |
+| chat · All guards in an intermediate model step | 20 | 69 | 19.2 | 517.196 / 982.175 | 227.516 / 1175.677 |
+| chat · Offline model step including journal and fake response | 20 | 123 | 73.2 | 859.870 / 1592.023 | 520.549 / 1841.510 |
+| workflow · All guards in an intermediate model step | 20 | 72 | 19.8 | 634.629 / 1385.125 | 251.306 / 2219.482 |
+| workflow · Offline model step including journal and fake response | 20 | 126 | 73.8 | 1074.966 / 2148.840 | 569.677 / 2668.074 |
+
+Read the [fixture commands and methodology](../../scripts/fixtures/w2-track4/README.md). Raw samples and version hashes appear in [guard-measurements.json](../../scripts/fixtures/w2-track4/guard-measurements.json) and [full-guard-measurements.json](../../scripts/fixtures/w2-track4/full-guard-measurements.json).
 
 ## Scope of the measurements
 
@@ -113,7 +123,7 @@ The browser streaming fixture covers first text while the run is active and curs
 
 ## Provenance
 
-Checkout HEAD at run: `a1feb369b9a0b2f695e2878d860968241c648970`. File hashes below identify the measured implementations. Raw samples are in [w2-gateway-evidence.json](../../scripts/benchmarks/w2-gateway-evidence.json).
+Checkout HEAD at run: `422ad6962531eb75848e7a388bd40c9e1ca6375d`. File hashes below identify the measured implementations. Raw samples are in [w2-gateway-evidence.json](../../scripts/benchmarks/w2-gateway-evidence.json).
 
 | Source | SHA-256 |
 |---|---|
@@ -122,5 +132,5 @@ Checkout HEAD at run: `a1feb369b9a0b2f695e2878d860968241c648970`. File hashes be
 | `server/modules/llm-budget/llm-budget.rules.ts` | `042cb80e6960fd070f246527ad183c95b8877df89ab059c44d8ed06392ca31a5` |
 | `server/modules/llm-budget/model-registry.ts` | `48abfd158d3a899005be69811a6bd68a9faff763e32869503c8aaae43aa764a5` |
 | `server/modules/llm-budget/prompt-prefix.ts` | `c9e8ffeb18ceb3548b0b8769fe14e73a9ae392ae0f5ef87c70a101a52ce556bb` |
-| `server/modules/telemetry/gateway-metrics.ts` | `c65dc53a83060fc66a8231526318b4569fa9e9cb860ebc75d342b263971cd524` |
+| `server/modules/telemetry/gateway-metrics.ts` | `7a81dc791f2a32ea58bfe4879875130d84fa52161e1ff355441710c4242a1092` |
 | `server/modules/research-core/gateway-resilience.ts` | `0810a17b3d64f59e99e24e093c2b1420f26ad1e6a4658c1a5869051c8fb323bf` |

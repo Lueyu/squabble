@@ -403,8 +403,10 @@ function summarize(samples: Array<{ sql: number; ms: number }>) {
 /** Read effective settings from the same connection used by both production versions. */
 export async function readGuardDurabilitySettings(client: ReturnType<typeof postgres>) {
   const [settings] = await client`SELECT current_setting('fsync') AS fsync,
-    current_setting('synchronous_commit') AS synchronous_commit`;
-  return { fsync: String(settings.fsync), synchronous_commit: String(settings.synchronous_commit) };
+    current_setting('synchronous_commit') AS synchronous_commit,
+    current_setting('max_locks_per_transaction') AS max_locks_per_transaction`;
+  return { fsync: String(settings.fsync), synchronous_commit: String(settings.synchronous_commit),
+    max_locks_per_transaction: String(settings.max_locks_per_transaction) };
 }
 
 export async function runFullGuardBenchmark(rounds = 5, rowCount = 5000) {

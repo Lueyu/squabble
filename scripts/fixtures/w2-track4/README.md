@@ -60,7 +60,7 @@ Legacy receipt regressions cover the original three-field usage shape, cache-rea
 
 ## PostgreSQL durability settings
 
-Each full benchmark run records effective `environment.postgresSettings.fsync` and `environment.postgresSettings.synchronous_commit` from its actual fixture connection before warmup, then verifies the same settings after all timed A/B loops. Both production versions share that connection. The fixture never changes either setting and retains real SQL, BEGIN/COMMIT, and complete transactions. This round uses the user-controlled disposable PG16 container with fsync disabled and synchronous_commit already off; the JSON records measured values rather than assuming them. This A/B does not test power-loss durability. Earlier measurement JSON remains historical evidence and is not retroactively stamped with today's settings.
+Each full benchmark run records effective `environment.postgresSettings.fsync` , `environment.postgresSettings.synchronous_commit`, and `environment.postgresSettings.max_locks_per_transaction` from its actual fixture connection before warmup, then verifies the same settings after all timed A/B loops. Both production versions share that connection. The fixture never changes these settings and retains real SQL, BEGIN/COMMIT, and complete transactions. This round uses the user-controlled disposable PG16 container with fsync disabled and synchronous_commit already off; the JSON records measured values rather than assuming them. This A/B does not test power-loss durability. Earlier measurement JSON remains historical evidence and is not retroactively stamped with today's settings.
 
 ## Final combined gateway evidence in Track 4
 
