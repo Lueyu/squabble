@@ -13,9 +13,9 @@ function sandboxUrl(raw) {
   assert.ok(raw, 'Set SQU_ACCEPTANCE_DATABASE_URL to the dedicated acceptance database');
   const url = URL.parse(raw);
   assert.ok(url && ['postgres:', 'postgresql:'].includes(url.protocol) &&
-    url.host === '127.0.0.1:55491' && url.pathname === '/squ_acceptance_test' &&
+    url.hostname === '127.0.0.1' && /test/iu.test(decodeURIComponent(url.pathname.slice(1))) &&
     url.username && !url.search && !url.hash,
-  'Expected a PostgreSQL URL for 127.0.0.1:55491/squ_acceptance_test without parameters');
+  'Expected an explicit PostgreSQL URL for a loopback test database without parameters');
   return url;
 }
 
@@ -66,7 +66,9 @@ async function startSandbox(rawUrl, output) {
   url.searchParams.set('search_path', schema);
   url.searchParams.set('client_min_messages', 'warning');
   configureEnvironment(url, dataDirectory);
-  const ports = new Set([55491]);
+  const databasePort = Number(url.port || 5432);
+  const databaseName = decodeURIComponent(url.pathname.slice(1));
+  const ports = new Set([databasePort]);
   const releaseSockets = restrictSockets(ports);
   const providers = installProviders();
   const sql = postgres(url.href, { max: 1, connect_timeout: 4, onnotice: () => {} });
@@ -91,7 +93,7 @@ async function startSandbox(rawUrl, output) {
 
   try {
     const [identity] = await sql`select current_database() as name, host(inet_server_addr()) as address, inet_server_port() as port`;
-    assert.deepEqual({ ...identity }, { name: 'squ_acceptance_test', address: '127.0.0.1', port: 55491 });
+    assert.deepEqual({ ...identity }, { name: databaseName, address: '127.0.0.1', port: databasePort });
     await sql`create schema ${sql(schema)}`;
     schemaCreated = true;
     const [location] = await sql`select current_schema() as name`;
