@@ -443,7 +443,9 @@ async function waitForResearch(sandbox, ownerApi, runPath, companion) {
     if (cycle?.commissionId && performance.now() >= nextProbe) {
       const commission = await ownerApi('/api/teams/' + cycle.teamId + '/commissions/' + cycle.commissionId);
       const states = JSON.stringify([cycle.state, commission.state, commission.tasks.map(task =>
-        [task.key, task.state, task.attempts.map(attempt => [attempt.id, attempt.state])])]);
+        [task.id, task.key, task.state, task.attempts.map(attempt => [attempt.id, attempt.state])
+          .sort(([left], [right]) => left.localeCompare(right))])
+        .sort(([left], [right]) => left.localeCompare(right))]);
       if (states !== progress) { progress = states; lastAdvance = performance.now(); }
       nextProbe = performance.now() + 5000;
     }
