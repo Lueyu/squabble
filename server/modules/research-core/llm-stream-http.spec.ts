@@ -59,27 +59,29 @@ async function gateway(t: TestContext, reply: (res: ServerResponse) => void) {
 
 const messages = [{ role: 'user' as const, content: 'fixture' }];
 
-test('HTTP stream request consumes one split UTF-8 JSON receipt with buffered timing', async t => {
-  const content = '{"content":"公开"}';
-  const f = await gateway(t, res => {
-    const bytes = Buffer.from(JSON.stringify(payload(content)));
-    const split = bytes.indexOf(Buffer.from('公')) + 1;
-    res.writeHead(200, jsonType);
-    res.write(bytes.subarray(0, split));
-    setImmediate(() => res.end(bytes.subarray(split)));
+for (const contentType of [jsonType['Content-Type'], 'Application/Chat+JSON; charset=utf-8']) {
+  test('HTTP stream request consumes one split UTF-8 receipt with buffered timing for ' + contentType, async t => {
+    const content = '{"content":"公开"}';
+    const f = await gateway(t, res => {
+      const bytes = Buffer.from(JSON.stringify(payload(content)));
+      const split = bytes.indexOf(Buffer.from('公')) + 1;
+      res.writeHead(200, { 'Content-Type': contentType });
+      res.write(bytes.subarray(0, split));
+      setImmediate(() => res.end(bytes.subarray(split)));
+    });
+    const result = await f.service.chatFastJSON(messages, 'owner', { ...f.options, structuredOutput });
+    f.assertOneDispatch();
+    assert.deepEqual(result, { data: { content: '公开' }, tokens: 25, tokensKnown: true });
+    assert.deepEqual(f.settlements, [{ raw: usage, failed: false }]);
+    assert.deepEqual(f.receipts, [{ content, totalTokens: 25, usageKnown: true, schemaName: 'answer', strictJsonSchema: true }]);
+    assert.deepEqual(f.visible, []);
+    assert.equal(f.timings.length, 1);
+    const [timing] = f.timings;
+    assert.deepEqual([timing.firstVisibleTextAtMs, timing.lastVisibleTextAtMs, timing.ttftMs, timing.tpotMs], [null, null, null, null]);
+    assert.equal(timing.retryCount, 0);
+    assert.ok(timing.totalMs >= 0 && timing.queueMs! >= 0);
   });
-  const result = await f.service.chatFastJSON(messages, 'owner', { ...f.options, structuredOutput });
-  f.assertOneDispatch();
-  assert.deepEqual(result, { data: { content: '公开' }, tokens: 25, tokensKnown: true });
-  assert.deepEqual(f.settlements, [{ raw: usage, failed: false }]);
-  assert.deepEqual(f.receipts, [{ content, totalTokens: 25, usageKnown: true, schemaName: 'answer', strictJsonSchema: true }]);
-  assert.deepEqual(f.visible, []);
-  assert.equal(f.timings.length, 1);
-  const [timing] = f.timings;
-  assert.deepEqual([timing.firstVisibleTextAtMs, timing.lastVisibleTextAtMs, timing.ttftMs, timing.tpotMs], [null, null, null, null]);
-  assert.equal(timing.retryCount, 0);
-  assert.ok(timing.totalMs >= 0 && timing.queueMs! >= 0);
-});
+}
 
 test('HTTP buffered stream receipts keep refusal, truncated output and strict field validation', async t => {
   for (const [finish, content, expected] of [

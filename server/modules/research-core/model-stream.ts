@@ -3,7 +3,8 @@ import { z } from 'zod';
 export const MAX_BUFFERED_MODEL_BYTES = 512_000;
 
 export function isJsonResponseMediaType(contentType: unknown): boolean {
-  return typeof contentType === 'string' && contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json';
+  return typeof contentType === 'string'
+    && /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.+-]*\+json)$/iu.test(contentType.split(';', 1)[0].trim());
 }
 
 export interface StreamTiming {

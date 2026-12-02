@@ -14,7 +14,7 @@ import { isUnbilledGatewayRejection } from './gateway-response';
 import { GatewayCircuitOpen, GatewayResilience, modelGateway, parseRetryAfterMs, retryDelayMs, sleepWithAbort } from './gateway-resilience';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
 import { validateAgentToolDescriptor } from '../../common/agent-contract';
-import { ModelStepTransportError, type ModelStepConnection, type ModelStepRequest, type ModelStepResult } from './model-step.interface';
+import { ModelStepTransportError, modelStepResponseError, type ModelStepConnection, type ModelStepRequest, type ModelStepResult, type ModelStepUsage } from './model-step.interface';
 
 export { ModelStepTransportError } from './model-step.interface';
 
@@ -23,6 +23,28 @@ export interface ModelStepRetryOptions {
   maxRetries?: number;
 }
 
+
+interface WireReceipt {
+  id?: unknown; model?: unknown; usage?: unknown;
+  choices?: Array<{ finish_reason?: string; message?: { refusal?: unknown }; delta?: { refusal?: unknown } }>;
+}
+
+function providerRefused(choice?: NonNullable<WireReceipt['choices']>[number]): boolean {
+  const refusal = choice?.message?.refusal ?? choice?.delta?.refusal;
+  return refusal != null && refusal !== '' || ['content_filter', 'content-filter', 'safety', 'refusal'].includes(choice?.finish_reason ?? '');
+}
+
+function validatedUsage(raw: unknown): ModelStepUsage | null {
+  const usage = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, raw);
+  if (!usage.known) return null;
+  const { inputTokens, outputTokens, chargedTokens, known: _known, ...details } = usage;
+  return { inputTokens, outputTokens, totalTokens: chargedTokens, ...details };
+}
+
+function withTerminalOutcome(receipt: ModelStepResult, refused: boolean): ModelStepResult {
+  const code = refused ? 'MODEL_OUTPUT_REJECTED' : modelStepResponseError(receipt);
+  return code ? { ...receipt, responseErrorCode: code } : receipt;
+}
 
 function isPreSocketUrlError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -183,9 +205,7 @@ export class AiSdkModelAdapter {
         const response = await send(url, init);
         if (!isJsonResponseMediaType(response.headers.get('content-type'))) return response;
         const bodySignal = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
-        const body = await readBoundedResponseText(response.body, MAX_BUFFERED_MODEL_BYTES, bodySignal);
-        const localResponse = new Response(body, { status: response.status, headers: response.headers });
-        bufferedResult = await this.generateWithFetch(request, connection, baseURL, async () => localResponse, bodySignal);
+        bufferedResult = await this.generateWithFetch(request, connection, baseURL, async () => response, bodySignal);
         bodySignal.throwIfAborted();
         throw bufferedComplete;
       } });
@@ -195,6 +215,7 @@ export class AiSdkModelAdapter {
       ? messages.map((message, index) => index === cacheBoundary
         ? { ...message, providerOptions: { ...message.providerOptions, openaiCompatible: { cache_control: { type: 'ephemeral' } } } } : message)
       : messages;
+    let refused = false;
     let mixedTokens = Boolean(request.jsonActionMode || observer?.outputTokenBasis !== 'visible_text'), outputTokens: number | null = null;
     try {
       signal?.throwIfAborted();
@@ -202,6 +223,7 @@ export class AiSdkModelAdapter {
         messages: preparedMessages,
         allowSystemInMessages: true, tools: request.jsonActionMode || !Object.keys(tools).length ? undefined : tools,
         ...(request.toolChoice && !request.jsonActionMode && Object.keys(tools).length ? { toolChoice: request.toolChoice } : {}),
+        includeRawChunks: true,
         onError: () => { /* The fullStream error is handled below without logging private provider data. */ },
         maxRetries: 0, stopWhen: stepCountIs(1), abortSignal: signal,
         timeout: request.timeoutMs ?? 60_000, maxOutputTokens: request.maxOutputTokens ?? 4096 });
@@ -215,7 +237,8 @@ export class AiSdkModelAdapter {
           throw part.error;
         }
         if (part.type === 'abort') throw new Error('MODEL_STREAM_ABORTED');
-        if (part.type === 'text-delta') {
+        if (part.type === 'raw') refused ||= providerRefused((part.rawValue as WireReceipt | null)?.choices?.[0]);
+        if (!refused && part.type === 'text-delta') {
           const visible = observer?.onText ? await observer.onText(part.text) : part.text;
           timing.visible(typeof visible === 'string' ? visible : '');
         }
@@ -227,16 +250,11 @@ export class AiSdkModelAdapter {
       const [usage, calls, text, finishReason, response] = await Promise.all([
         result.usage, result.toolCalls, result.text, result.finishReason, result.response]);
       signal?.throwIfAborted();
-      const accounted = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, usage.raw);
-      outputTokens = accounted.known ? accounted.outputTokens : null;
-      if (usage.outputTokenDetails?.reasoningTokens || accounted.reasoningTokens) mixedTokens = true;
-      const normalized = accounted.known ? { inputTokens: accounted.inputTokens, outputTokens: accounted.outputTokens,
-        totalTokens: accounted.chargedTokens,
-        ...(accounted.cachedInputTokens !== undefined ? { cachedInputTokens: accounted.cachedInputTokens } : {}),
-        ...(accounted.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens: accounted.cacheCreationInputTokens } : {}),
-        ...(accounted.reasoningTokens !== undefined ? { reasoningTokens: accounted.reasoningTokens } : {}) } : null;
+      const normalized = validatedUsage(usage.raw);
+      outputTokens = normalized?.outputTokens ?? null;
+      if (usage.outputTokenDetails?.reasoningTokens || normalized?.reasoningTokens) mixedTokens = true;
       outcome = 'success';
-      return { text, finishReason, providerRequestId: response.id ?? null, reportedModel: response.modelId,
+      return withTerminalOutcome({ text, finishReason, providerRequestId: response.id ?? null, reportedModel: response.modelId,
         usage: normalized,
         toolCalls: calls.map(call => {
           if (call.providerExecuted) throw new Error('MODEL_PROVIDER_EXECUTED_TOOL_FORBIDDEN');
@@ -245,7 +263,7 @@ export class AiSdkModelAdapter {
             return { id: call.toolCallId, toolId: request.catalog.aliases[call.toolName] ?? call.toolName, arguments: {}, invalid: true };
           }
           return { id: call.toolCallId, toolId: request.catalog.aliases[call.toolName] ?? call.toolName, arguments: args as Record<string, unknown> };
-        }) };
+        }) }, refused);
     } catch (error) {
       if (error instanceof ModelStepTransportError || isPreSocketUrlError(error)) throw error;
       if (error && typeof error === 'object' && 'cause' in error && error.cause instanceof ModelStepTransportError) throw error.cause;
@@ -276,7 +294,15 @@ export class AiSdkModelAdapter {
       tools[alias] = { description: descriptor.description,
         inputSchema: jsonSchema(descriptor.inputSchema as JSONSchema7) };
     }
-    const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey, fetch: fetchResponse });
+    // Keep the complete, bounded wire text until schema validation has finished. A
+    // rejected choice can still contain independently verifiable billing evidence.
+    let receivedBody: string | undefined;
+    const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey,
+      fetch: async (url, init) => {
+        const response = await fetchResponse(url, init);
+        receivedBody = await readBoundedResponseText(response.body, MAX_BUFFERED_MODEL_BYTES, init?.signal ?? signal);
+        return new Response(receivedBody, { status: response.status, headers: response.headers });
+      } });
     const hasTools = !request.jsonActionMode && Object.keys(tools).length > 0;
     const messages = request.jsonActionMode ? jsonActionMessages(request) : request.messages;
     const systemIndexes = messages.flatMap((message, index) => message.role === 'system' ? [index] : []);
@@ -297,34 +323,29 @@ export class AiSdkModelAdapter {
         abortSignal: signal, timeout: request.timeoutMs ?? 60_000,
         maxOutputTokens: request.maxOutputTokens ?? 4096 });
     } catch (error) {
+      if (receivedBody !== undefined && !signal?.aborted) {
+        let body: WireReceipt | null = null;
+        try { body = JSON.parse(receivedBody); } catch { /* Incomplete JSON cannot establish usage. */ }
+        const usage = validatedUsage(body?.usage);
+        if (usage) return { text: '', toolCalls: [], finishReason: 'error', usage,
+          responseErrorCode: providerRefused(body?.choices?.[0]) ? 'MODEL_OUTPUT_REJECTED' : 'MODEL_RESPONSE_INVALID',
+          providerRequestId: typeof body.id === 'string' ? body.id : null,
+          ...(typeof body.model === 'string' ? { reportedModel: body.model } : {}) };
+      }
       if (error instanceof ModelStepTransportError || isPreSocketUrlError(error)) throw error;
       if (error && typeof error === 'object' && 'cause' in error && error.cause instanceof ModelStepTransportError) {
         throw error.cause;
       }
       throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', cause: error });
     }
-    const body = result.response.body as { usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } } | undefined;
-    const accounted = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, body?.usage);
-    const usage = accounted.known && body?.usage && 'input_tokens' in body.usage ? { inputTokens: accounted.inputTokens, outputTokens: accounted.outputTokens, totalTokens: accounted.chargedTokens } : body?.usage ? { inputTokens: body.usage.prompt_tokens, outputTokens: body.usage.completion_tokens,
-      totalTokens: body.usage.total_tokens } : result.usage;
-    const token = (value: number | undefined): number | null =>
-      Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000 ? value : null;
-    const normalizedUsage = { inputTokens: token(usage.inputTokens), outputTokens: token(usage.outputTokens),
-      totalTokens: token(usage.totalTokens) };
-    if (usage.totalTokens === undefined && normalizedUsage.inputTokens !== null && normalizedUsage.outputTokens !== null) {
-      normalizedUsage.totalTokens = token(normalizedUsage.inputTokens + normalizedUsage.outputTokens);
-    }
-    // Compatible providers sometimes use zero-filled placeholders. A request
-    // containing messages cannot have zero input tokens; keep its charge unknown.
-    const validUsage = normalizedUsage.inputTokens !== null && normalizedUsage.inputTokens > 0
-      && (normalizedUsage.totalTokens === null || normalizedUsage.totalTokens >= normalizedUsage.inputTokens
-        + (normalizedUsage.outputTokens ?? 0));
-    return {
+    const body = result.response.body as WireReceipt | undefined;
+    const usage = validatedUsage(body?.usage);
+    // Keep the reported completion count separate from a larger billed total.
+    if (usage && body?.usage && typeof body.usage === 'object' && 'prompt_tokens' in body.usage && 'completion_tokens' in body.usage
+      && typeof body.usage.completion_tokens === 'number') usage.outputTokens = body.usage.completion_tokens;
+    return withTerminalOutcome({
       text: result.text, finishReason: result.finishReason, providerRequestId: result.response.id ?? null, reportedModel: result.response.modelId,
-      usage: validUsage ? { ...normalizedUsage,
-        ...(accounted.cachedInputTokens !== undefined ? { cachedInputTokens: accounted.cachedInputTokens } : {}),
-        ...(accounted.reasoningTokens !== undefined ? { reasoningTokens: accounted.reasoningTokens } : {}),
-        ...(accounted.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens: accounted.cacheCreationInputTokens } : {}) } : null,
+      usage,
       toolCalls: result.toolCalls.map(call => {
         if (call.providerExecuted) throw new Error('MODEL_PROVIDER_EXECUTED_TOOL_FORBIDDEN');
         const toolId = request.catalog.aliases[call.toolName] ?? call.toolName;
@@ -334,6 +355,6 @@ export class AiSdkModelAdapter {
         }
         return { id: call.toolCallId, toolId, arguments: args as Record<string, unknown> };
       }),
-    };
+    }, providerRefused(body?.choices?.[0]));
   }
 }

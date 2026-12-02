@@ -3,7 +3,7 @@ import type { ModelMessage } from 'ai';
 import type { AgentToolDescriptor, AgentToolErrorResult, AgentToolScope } from '../../../shared/agent-tooling.interface';
 import type { RuntimeFrozenInputSnapshot, RuntimeToolCall } from '../../../shared/research-runtime.interface';
 import { ModelStepService } from '../research-core/model-step.service';
-import { ModelStepTransportError, type ModelStepPort, type ModelStepRequest, type ModelStepResult, type ModelStepUsage } from '../research-core/model-step.interface';
+import { modelStepResponseError, ModelStepTransportError, type ModelStepPort, type ModelStepRequest, type ModelStepResult, type ModelStepUsage } from '../research-core/model-step.interface';
 import { RuntimeJournalService } from './runtime-journal.service';
 import { RuntimeInvocationsService, RuntimeInvocationUnknownError } from './runtime-invocations.service';
 import type { RuntimeInvocationHooks } from './runtime-invocations.service';
@@ -184,7 +184,9 @@ export class ResearchRuntimeService {
       const last = run.steps.at(-1);
       const saved = last ? await this.journal.response(input.owner, input.runId, last.id) as ModelStepResult : null;
       await this.ports.assertScope(input.scope, 'accept');
-      const text = saved ? this.actions(saved, request, last.id, limits.maxToolCallsPerStep, new Set()).text : '';
+      const code = saved ? modelStepResponseError(saved) : 'MODEL_RESPONSE_INVALID';
+      if (code) return { status: 'failed', code };
+      const text = this.actions(saved, request, last.id, limits.maxToolCallsPerStep, new Set()).text;
       await input.validateFinal(text, input.scope);
       return { status: 'accepted', text };
     }
@@ -239,11 +241,11 @@ export class ResearchRuntimeService {
               runId: input.runId, model: request.model, request: stepRequest }));
         let response: ModelStepResult;
         if (!fresh) {
+          if (step.state === 'failed') {
+            const savedCode = await this.journal.stepEventCode(input.owner, input.runId, step.id, 'run_failed');
+            return { status: 'failed', code: savedCode ?? 'MODEL_BAD_REQUEST' };
+          }
           if (!step.responseEnc) {
-            if (step.state === 'failed') {
-              const savedCode = await this.journal.stepEventCode(input.owner, input.runId, step.id, 'run_failed');
-              return { status: 'failed', code: savedCode ?? 'MODEL_BAD_REQUEST' };
-            }
             await this.journal.markUnknown(input.owner, input.runId, claim.token, 'MODEL_RECEIPT_UNRESOLVED');
             return { status: 'provider_unknown' };
           }
@@ -291,6 +293,11 @@ export class ResearchRuntimeService {
         // Reconcile saved output after a crash between response persistence and billing settlement.
         if (step.budgetId) await this.ports.dispatch.settle(input.owner, step.budgetId, response.usage);
         if (!await this.guard(scope, 'model')) return { status: (await this.journal.read(input.owner, input.runId)).state };
+        const code = modelStepResponseError(response);
+        if (code) {
+          await this.journal.failStep(input.owner, input.runId, step.id, claim.token, code, 'received');
+          return { status: 'failed', code };
+        }
         const action = this.actions(response, request, step.id, limits.maxToolCallsPerStep, priorIds);
         const final = !action.calls.length && !action.errors.length;
         if (final) {
@@ -303,8 +310,6 @@ export class ResearchRuntimeService {
           }
           let finalInvalidReason: string | null = null;
           if (!action.text.trim()) finalInvalidReason = 'EMPTY_FINAL_RESPONSE';
-          else if (response.finishReason === 'length') finalInvalidReason = 'FINAL_RESPONSE_TRUNCATED';
-          else if (response.finishReason === 'error') finalInvalidReason = 'FINAL_RESPONSE_ERROR';
           else {
             try { await input.validateFinal(action.text, scope); }
             catch (error) {

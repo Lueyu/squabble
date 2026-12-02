@@ -1,6 +1,6 @@
 import { ConflictException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { DRIZZLE_DATABASE, type PostgresJsDatabase } from '../../common/platform';
 import { agentRuntimeEvents as events, agentRuntimeRuns as runs, agentRuntimeSteps as steps, agentToolInvocations as invocations } from '../../database/agent-tooling.schema';
 import { decryptSecret, encryptSecret } from '../settings/settings-security';
@@ -317,14 +317,16 @@ export class RuntimeJournalService {
       await this.state(tx, row, 'provider_unknown', { event: 'provider_unknown' }, 'dispatch_unknown', undefined, code);
     });
   }
-  async failStep(owner: string, id: string, stepId: string, token: string, code: string): Promise<void> {
+  async failStep(owner: string, id: string, stepId: string, token: string, code: string,
+    evidence: 'unbilled' | 'received' = 'unbilled'): Promise<void> {
     await this.db.transaction(async tx => {
       const row = await this.locked(tx, owner, id); this.assertLease(row, token);
       if (['cancelled', 'accepted', 'settled_unknown', 'provider_unknown'].includes(row.state)) return;
       await tx.update(steps).set({
         state: 'failed',
-        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      }).where(and(eq(steps.owner, owner), eq(steps.runId, id), eq(steps.id, stepId), isNull(steps.responseEnc)));
+        ...(evidence === 'unbilled' ? { usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } } : {}),
+      }).where(and(eq(steps.owner, owner), eq(steps.runId, id), eq(steps.id, stepId),
+        evidence === 'received' ? isNotNull(steps.responseEnc) : isNull(steps.responseEnc)));
       const pending = await this.hasPending(tx, owner, id);
       await this.state(tx, row, pending ? 'provider_unknown' : 'failed',
         { event: pending ? 'provider_unknown' : 'fail' }, 'run_failed', stepId, code);
