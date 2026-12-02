@@ -15,7 +15,8 @@ export function dependentTeamWorkKeys(tasks: Array<{ workKey?: string | null; de
   return result;
 }
 
-export function parseSavedTeamResponse(saved: { data?: unknown; text?: string; schemaName?: string; strictJsonSchema?: boolean }): unknown {
+export function parseSavedTeamResponse(saved: { data?: unknown; text?: string; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }): unknown {
+  if (saved.responseErrorCode) throw new Error(saved.responseErrorCode);
   if (saved.data !== undefined && saved.data !== null) return saved.data;
   if (saved.schemaName) {
     const schemas = { research_delivery: researchDeliverySchema, research_valuation_delivery: researchValuationDeliverySchema,

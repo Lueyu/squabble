@@ -455,8 +455,10 @@ export class CouncilWorkflowExecutor {
         ...(review ? { structuredOutput: { name: batch.length ? 'research_batch_review' : 'research_review', schema: batch.length ? researchBatchReviewSchema : researchReviewSchema, repair: true, schemaInMessages: true } }
           : task.key !== 'summary' ? { structuredOutput: { name: deliverySchemaName, schema: deliverySchema, repair: true, schemaInMessages: true } } : {}),
         taskId: row.taskId, purpose: `council:${task.key}:${attempt.kind}:${member.id}`, maxOutputTokens: review ? batch.length ? 1000 : 600 : 2400,
-        ...(teamContext ? { onResponseReceived: async (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean }) => {
-          await this.deps.store.markRemote(row, task, attempt.id, { savedResponse: { text: response.content, ...(response.schemaName ? { schemaName: response.schemaName, strictJsonSchema: response.strictJsonSchema } : {}) },
+        ...(teamContext ? { onResponseReceived: async (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }) => {
+          await this.deps.store.markRemote(row, task, attempt.id, { savedResponse: { text: response.content,
+            ...(response.responseErrorCode ? { responseErrorCode: response.responseErrorCode } : {}),
+            ...(response.schemaName ? { schemaName: response.schemaName, strictJsonSchema: response.strictJsonSchema } : {}) },
             tokens: response.totalTokens, externalUsageUnknown: response.usageKnown === false });
         } } : {}),
         telemetryContext: { sessionId: row.id, revision: row.revision, cycleId: row.checkpoint!.cycleId,

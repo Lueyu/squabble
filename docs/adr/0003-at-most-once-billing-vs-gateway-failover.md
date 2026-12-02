@@ -155,3 +155,5 @@ blocks delivery without discarding the real charge or replaying inference.
 Filtered/refused, missing and unknown finish reasons reject even valid JSON,
 retain known usage and never enter schema repair. Only `stop` permits ordinary
 text/JSON success (`length` retains its distinct output-limit failure).
+Private receipts also persist the terminal error code so recovery cannot turn a
+filtered but syntactically valid JSON response into an accepted delivery.
