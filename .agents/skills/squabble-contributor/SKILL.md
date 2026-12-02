@@ -79,3 +79,6 @@ description: Use when developing, debugging, testing, documenting, deploying or 
 ## Research streaming (Wave 2 B1/B7)
 
 Research conversations and background task activity expose an authenticated, read-only SSE replay at `GET /api/research-conversations/:id/events`. The journal `council_stream_events` belongs to migration 69. `Last-Event-ID` never authorizes dispatch; ordinary POST/run receipts retain execution authority. Structured model output exposes only allowlisted public text previews, with owner/source/revision fences and conservative unknown settlement on interrupted streams. See [streaming contract](../../../docs/wave2-streaming.md) for transport entrypoints, bounded writes, cancellation, durable timing correlation and isolated fixture tests.
+
+
+The normal team commission history view also subscribes to its owned research session. The local browser smoke at `scripts/ui-probe/research-streaming-browser.cjs` runs the compiled `/research` and team history entries against authenticated fictional SSE, checking split UTF-8, painted first text, cursor replay, canonical completion and zero extra dispatch. Build with `npm run build:client` first; no database or upstream provider is used.

@@ -222,7 +222,9 @@ function createServer(options = {}) {
           content += chunk;
           if (content.length > 1e6) return answer(res, 413, { error: { code: 'UI_FIXTURE_BODY_LIMIT' } });
         }
-        return api(req, res, url, content ? JSON.parse(content) : undefined);
+        const body = content ? JSON.parse(content) : undefined;
+        if (options.onApiRequest && await options.onApiRequest(req, res, url, body)) return;
+        return api(req, res, url, body);
       }
       let target = path.resolve(dist, '.' + decodeURIComponent(url.pathname));
       if (!target.startsWith(dist + path.sep)) target = path.join(dist, 'index.html');

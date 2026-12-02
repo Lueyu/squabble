@@ -58,3 +58,31 @@ flowchart LR
 `council-stream.integration.spec.ts` uses the standard `COUNCIL_TEST_DATABASE_URL`, requires a disposable database whose name contains `test`, and initializes the repository fresh schema in a random isolated schema. It removes that schema after testing. `runtime-loop.spec.ts` uses the standard `RESEARCH_TEST_DATABASE_URL` with the same test-database requirement. Missing test database configuration fails the integration test rather than silently skipping it.
 
 Focused coverage includes SDK delta-before-finish, UTF8/CRLF splits, preserved cache/reasoning metadata, no replay dispatch, conservative unknown settlement, current revision/owner/deletion isolation, concurrent seq allocation, bounded batch writes, login metadata, authenticated client cursor forwarding, React first-text rendering, replay deduplication and stale-session cleanup.
+
+
+## Browser smoke and team commission view
+
+The normal team history route `/teams/:id?panel=history&commissionId=…` subscribes
+to its owned commission's research session. `TeamCommissionProgress` renders public
+progress and escaped unverified text; saved-state snapshots invalidate only that
+team's commission detail and history queries. Existing delivery cards render the
+canonical accepted result. While a session is attached, the detail query retains a
+30-second reconciliation fallback for commission settlement that completes after
+the research stream. No subscription calls a dispatch or recovery command.
+
+After `npm run build:client`, run:
+
+```sh
+node scripts/ui-probe/research-streaming-browser.cjs
+```
+
+Optional `--dist <compiled-client-directory>` and `--output <artifact-directory>`
+select an existing build and local output. The smoke serves the real SPA on an
+ephemeral loopback port using fictional in-memory data and mocked Bearer auth.
+It enters `/research`, explicitly sends one question, and separately opens the
+normal team commission history route. Both journeys assert first text painted
+before completion, UTF-8 and CRLF split across real HTTP writes, cursor-preserving
+reconnect, duplicate-event rejection, one canonical result, and no additional
+POST commands. All off-origin requests are blocked. `result.json` and screenshots
+are written under `output/playwright/research-streaming/` by default; they are
+local artifacts, not a provider or backend-authentication certification.

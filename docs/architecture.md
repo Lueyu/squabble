@@ -553,3 +553,10 @@ preview writes and replay. Explicit stop aborts model transport; a browser disco
 only ends its subscription. Streaming failure without a complete receipt preserves
 unknown provider cost. Flows 3–5 keep their strategy, channel and ledger writers.
 See [streaming contract](wave2-streaming.md) for events, timing and test entrypoints.
+
+
+The team commission history page also consumes this same authenticated session
+stream through `TeamCommissionProgress`. It refreshes owned commission projections
+on saved snapshots and keeps existing delivery/decision writers unchanged. All five
+flows retain the same authority boundaries; the added edge is a client read of the
+existing research projection, not a new dispatch or publication path.
