@@ -23,10 +23,8 @@ function option(name, fallback) {
   return index < 0 ? fallback : args[index + 1];
 }
 for (const arg of args.filter(value => value.startsWith('--'))) {
-  assert(['--b2-root', '--python', '--poll-ms', '--pairs'].includes(arg), `Unknown argument ${arg}`);
+  assert(['--python', '--poll-ms', '--pairs'].includes(arg), `Unknown argument ${arg}`);
 }
-const b2Root = path.resolve(root, option('--b2-root', '.'));
-assert([root, path.resolve(root, '../b1')].includes(b2Root), 'Only integrated checkout or sibling b1 allowed');
 const databaseUrl = 'postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_bench_test';
 const pollMs = Number(option('--poll-ms', '2000'));
 const pairs = Number(option('--pairs', '4'));
@@ -40,8 +38,9 @@ const sourceFiles = [
   path.join(root, 'server/modules/research-core/ai-sdk-model.adapter.ts'),
   path.join(root, 'server/modules/research-core/model-stream.ts'),
   ...['llm-budget.rules.ts', 'model-registry.ts', 'prompt-prefix.ts'].map(file =>
-    path.join(b2Root, 'server/modules/llm-budget', file)),
+    path.join(root, 'server/modules/llm-budget', file)),
   path.join(root, 'server/modules/telemetry/gateway-metrics.ts'),
+  path.join(root, 'server/modules/research-core/gateway-resilience.ts'),
 ];
 const sourceHashes = Object.fromEntries(sourceFiles.map(file => [relative(file), shaFile(file)]));
 const { AiSdkModelAdapter } = require(sourceFiles[0]);
@@ -70,6 +69,14 @@ const prompts = corpus.map(item => [system, ...(item.history || []).map((content
   role: index % 2 ? 'assistant' : 'user', content,
 })), { role: 'user', content: item.text.repeat(item.repeat || 1) }]);
 const oracle = reference(prompts);
+// Immutable published outputs of the OpenAI Cookbook streaming notebook (no live call).
+const receipts = [
+  { content: 'Count to 100, with a comma between each number and no newlines. E.g., 1, 2, 3, ...', promptTokens: 36 },
+  { content: "What's 1+1? Answer in one word.", promptTokens: 18 },
+].map(receipt => {
+  const estimated = rules.estimateInputTokens([{ role: 'user', content: receipt.content }], 'gpt-4o-mini');
+  return { ...receipt, estimated, errorPct: 100 * (estimated - receipt.promptTokens) / receipt.promptTokens };
+});
 const tokenRows = [];
 for (const model of ['gpt-4o', 'gpt-4.1', 'o3-mini']) {
   assert.equal(resolveModelCapabilities(model).tokenizer, oracle.encoding);
@@ -178,6 +185,30 @@ async function gateway() {
   return { server, base, localFetch, sends: () => sends, expected: pieces.join('') };
 }
 
+function loadGuardEvidence() {
+  const folder = path.join(root, 'scripts/fixtures/w2-track4');
+  if (!fs.existsSync(folder)) return null;
+  const componentFile = path.join(folder, 'guard-measurements.json');
+  const fullFile = path.join(folder, 'full-guard-measurements.json');
+  const component = JSON.parse(read(componentFile));
+  const full = JSON.parse(read(fullFile));
+  assert.equal(full.environment.datasetRows, component.datasetRows);
+  assert.equal(full.methodology.paidCalls, 0);
+  assert.equal(full.runs.every(run => run.failures === 0), true);
+  return {
+    datasetRows: component.datasetRows, rounds: full.methodology.rounds,
+    fixtureVersions: [full.baseline.commit, full.after.commit],
+    files: [componentFile, fullFile].map(file => ({ path: relative(file), sha256: shaFile(file) })),
+    component: [component.before, component.after].map(row => ({
+      samples: row.iterations, sql: row.sqlPerGuard, p50: row.p50Ms, p95: row.p95Ms,
+    })),
+    steps: full.summary.map(row => ({ path: row.path, versions: row.versions.map(item => ({
+      version: item.version, guard: item.normalModelStepGuards, loop: item.offlineLoopStep,
+      calls: item.observedGuardCallsPerStep,
+    })) })),
+  };
+}
+
 async function main() {
   const prefix = prefixBenchmark();
   const db = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 3000,
@@ -190,7 +221,7 @@ async function main() {
     const identity = (await db.query('SELECT current_database() AS database, current_setting(\'server_version_num\')::int AS version')).rows[0];
     assert.equal(identity.database, 'squabble_w2_bench_test');
     assert(identity.version >= 160000 && identity.version < 170000, 'PostgreSQL 16 required');
-    await db.query('CREATE TEMP TABLE w2_samples (batch int, mode text, provider text, model text, visible_ms float8, ttft_ms float8, total_ms float8, tpot_ms float8)');
+    await db.query('CREATE TEMP TABLE w2_samples (batch int, mode text, provider text, model text, visible_ms float8, ttft_ms float8, total_ms float8, tpot_ms float8, queue_ms float8)');
     const adapter = new AiSdkModelAdapter(fixture.localFetch, { maxRetries: 0 });
     async function run(mode, batch, index, persist = true) {
       const request = { owner: 'synthetic-bench', connectionId: 'loopback', connectionRevision: 1,
@@ -224,12 +255,17 @@ async function main() {
       assert.equal(result.usage.inputTokens, 32);
       assert.equal(result.usage.outputTokens, 12);
       const row = { batch, mode, visibleMs: first, ttftMs: timing?.ttftMs ?? null,
-        totalMs: total, tpotMs: timing?.tpotMs ?? null };
+        totalMs: total, tpotMs: timing?.tpotMs ?? null, queueMs: timing?.queueMs ?? null,
+        retryCount: timing?.retryCount ?? null };
+      if (mode === 'sse') {
+        assert(Number.isFinite(row.queueMs) && row.queueMs >= 0);
+        assert.equal(row.retryCount, 0);
+      }
       if (persist) {
         samples.push(row);
         const sqlStart = performance.now();
-        await db.query('INSERT INTO w2_samples VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-          [batch, mode, 'loopback-fixture', request.model, first, row.ttftMs, total, row.tpotMs]);
+        await db.query('INSERT INTO w2_samples VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+          [batch, mode, 'loopback-fixture', request.model, first, row.ttftMs, total, row.tpotMs, row.queueMs]);
         sqlSamples.push(performance.now() - sqlStart);
       }
     }
@@ -246,7 +282,8 @@ async function main() {
       percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY visible_ms) AS visible_ms,
       percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY ttft_ms) AS ttft_ms,
       percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY total_ms) AS total_ms,
-      percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY tpot_ms) AS tpot_ms
+      percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY tpot_ms) AS tpot_ms,
+      percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY queue_ms) AS queue_ms
       FROM w2_samples GROUP BY mode, provider, model ORDER BY mode`;
     const quantiles = (await db.query(aggregateSql)).rows;
     const batchQuantiles = (await db.query(`SELECT batch, mode,
@@ -258,8 +295,8 @@ async function main() {
     await db.query(`CREATE TEMP TABLE telemetry_spans (provider text, model text, kind text, name text,
       error_code text, completed_at timestamptz, queue_ms float8, guard_ms float8, assemble_ms float8,
       ttft_ms float8, tpot_ms float8, total_ms float8)`);
-    await db.query(`INSERT INTO telemetry_spans (provider, model, kind, name, completed_at, ttft_ms, tpot_ms, total_ms)
-      SELECT provider, model || ':' || mode, 'model', 'fixture', now(), ttft_ms, tpot_ms, total_ms FROM w2_samples`);
+    await db.query(`INSERT INTO telemetry_spans (provider, model, kind, name, completed_at, ttft_ms, tpot_ms, total_ms, queue_ms)
+      SELECT provider, model || ':' || mode, 'model', 'fixture', now(), ttft_ms, tpot_ms, total_ms, queue_ms FROM w2_samples`);
     const dialect = new PgDialect();
     const productionSql = [];
     const queryStart = performance.now();
@@ -273,7 +310,8 @@ async function main() {
       const control = quantiles.find(item => row.model === `${item.model}:${item.mode}`);
       assert(control, 'Unexpected production aggregate group');
       assert.equal(row.attempts, control.n);
-      assert.equal(row.stages.queue.count, 0);
+      assert.equal(row.stages.queue.count, control.mode === 'sse' ? control.n : 0);
+      assert.equal(row.stages.queue.p95, control.queue_ms?.[1] ?? null);
       assert.equal(row.stages.guard.count, 0);
       assert.equal(row.stages.assemble.count, 0);
       assert.equal(row.stages.total.p95, control.total_ms[1]);
@@ -286,7 +324,6 @@ async function main() {
       host: { platform: os.platform(), cpus: os.cpus().length, loadAverage: os.loadavg(),
         note: 'Windows load average is unavailable; shared active development host, alternating sides' },
       head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
-      b2Head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: b2Root, encoding: 'utf8' }).trim(),
       sourceHashes, corpusSha256: shaFile(corpusFile),
       reference: { implementation: oracle.implementation, version: oracle.version, encoding: oracle.encoding,
         ranksSha256: oracle.ranksSha256, framing: '3 assistant priming + 3/message + encoded role + encoded content' },
@@ -294,8 +331,8 @@ async function main() {
         chunkCount: 6, warmupCalls: 2, concurrency: 1 }, errors, gatewayRequests: fixture.sends(),
       aggregateSql, quantiles, batchQuantiles, sqlQuantiles, samples, tokenRows, prefix,
       productionSql, productionQuantiles, productionQueryMs,
-      tokenGatePassed: tokenRows.every(row => Math.abs(row.afterErrorPct) <= 10),
-      guard: { status: 'pending B4 integration; deliberately unmeasured' } };
+      receipts, tokenGatePassed: receipts.every(row => Math.abs(row.errorPct) <= 10) && tokenRows.every(row => Math.abs(row.afterErrorPct) <= 10),
+      guard: loadGuardEvidence() };
     const output = path.join(__dirname, 'w2-gateway-evidence.json');
     fs.writeFileSync(output, `${JSON.stringify(evidence, null, 2)}\n`);
     require('./w2-benchmark-report.cjs')(evidence, root);
