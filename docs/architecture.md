@@ -597,3 +597,10 @@ Cache-read, cache-write and reasoning receipts survive the runtime journal and
 settlement path; unknown write tariffs stay unknown. The research and system
 flows retain their existing dispatch and publication owners, and the strategy,
 channel and ledger flows introduce no additional writer or authorization.
+
+Core summary, valuation and review shapes remain fully
+Zod-derived. Long shapes use declared primitive type aliases and a compact object
+grammar; no field, enum or optional branch is dropped. Ordinary API summaries
+use strict decoding; only team summaries with extensible executionPlan retain
+the separately validated compatibility path. Existing five diagram boundaries
+and the complete-request budget gate are unchanged.

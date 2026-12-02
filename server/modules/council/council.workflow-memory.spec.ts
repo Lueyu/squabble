@@ -116,7 +116,7 @@ test('real executor submissions match durable inventories across languages, refr
         assert.equal(live.memory!.requestTokens, estimateInputTokens(payload.messages, payload.model));
         if (transportFails) throw new Error('offline failure');
         return { status: 200, statusText: 'OK', headers: {}, config, data: { usage: { prompt_tokens: 10, completion_tokens: 5 },
-          choices: [{ message: { content: JSON.stringify(input.submitted ? { accepted: true, feedback: 'Checked.' } : result) } }] } };
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(input.submitted ? { accepted: true, feedback: 'Checked.' } : result) } }] } };
       };
       let launches = 0;
       const nativeTools = new ResearchToolsService(db, new QuoteService(db, undefined as never), {} as never, memory, library);
