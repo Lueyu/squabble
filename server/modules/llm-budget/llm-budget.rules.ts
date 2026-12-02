@@ -218,12 +218,18 @@ export function countTextTokens(text: string, model = ''): number {
   return encoding.encode(text, [], []).length;
 }
 
+/** Disabled billing limits omit a wire cap, so reserve the model's full declared output capacity. */
+export function modelOutputReservation(model: string, settings: Pick<LlmBudgetSettings, 'enabled' | 'maxOutputTokens'>,
+  requestedOutputTokens?: number): number {
+  return settings.enabled ? Math.min(requestedOutputTokens ?? settings.maxOutputTokens, settings.maxOutputTokens)
+    : requestedOutputTokens ?? resolveModelCapabilities(model).maxOutputTokens;
+}
+
 export function modelInputBudget(model: string, settings: Pick<LlmBudgetSettings,
   'enabled' | 'maxInputTokens' | 'maxOutputTokens'> & Partial<Pick<LlmBudgetSettings, 'perTaskTokenLimit'>>,
-  outputTokens = settings.maxOutputTokens, plannedCalls = 1): number {
+  outputTokens?: number, plannedCalls = 1): number {
   const capabilities = resolveModelCapabilities(model);
-  const output = Math.min(outputTokens, capabilities.maxOutputTokens,
-    settings.enabled ? settings.maxOutputTokens : capabilities.maxOutputTokens);
+  const output = modelOutputReservation(model, settings, outputTokens);
   const taskShare = settings.enabled && settings.perTaskTokenLimit !== undefined
     ? Math.floor(settings.perTaskTokenLimit / Math.max(1, Math.floor(plannedCalls))) - output : Infinity;
   return Math.max(0, Math.min(capabilities.contextWindow - output - 32, taskShare,
