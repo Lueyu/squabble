@@ -11,7 +11,6 @@ import { transformSync } from 'esbuild';
 import { DriverSqlOwnership } from './driver-sql-ownership';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
-import { and, eq } from 'drizzle-orm';
 import { CouncilToolRuntimeService } from '../../../server/modules/council/council-tool-runtime.service';
 import { ResearchRuntimeService } from '../../../server/modules/research-runtime/research-runtime.service';
 import { RuntimeJournalService } from '../../../server/modules/research-runtime/runtime-journal.service';
@@ -59,6 +58,14 @@ export function loadGuardVersions() {
   const runtimePath = resolve(`server/modules/research-runtime/.guard-baseline-${nonce}.cjs`);
   const councilPath = resolve(`server/modules/council/.guard-baseline-${nonce}.cjs`);
   const originals = paths.map(path => execFileSync('git', ['show', `${BASELINE}:${path}`], { encoding: 'utf8', cwd: process.cwd() }));
+  const continuationPath = 'server/modules/council/council.workflow-executor.ts';
+  const historicalContinuation = execFileSync('git', ['show', `${BASELINE}:${continuationPath}`], { encoding: 'utf8' });
+  const activeMethod = (source: string) => { const normalized = source.replace(/\r\n/gu, '\n');
+    const start = normalized.indexOf('  async active('), end = normalized.indexOf('  async execute(', start);
+    assert.ok(start >= 0 && end > start); return normalized.slice(start, end); };
+  const activeSource = activeMethod(readFileSync(continuationPath, 'utf8'));
+  assert.equal(activeSource, activeMethod(historicalContinuation), 'The production continuation callback must be identical on both sides');
+
   const oldImport = "'../research-runtime/research-runtime.service'";
   assert.equal(originals[0].split(oldImport).length, 2);
   const compile = (source: string) => transformSync(source, { loader: 'ts', format: 'cjs', target: 'es2022',
@@ -79,6 +86,7 @@ export function loadGuardVersions() {
     const after: ProductionVersion = { label: 'b4', commit: git('rev-parse', 'HEAD'), Council: CouncilToolRuntimeService, Runtime: ResearchRuntimeService,
       modules: paths.map(path => ({ path, sha256: sha256(readFileSync(path, 'utf8')) })) };
     return { before, after, cleanup, loader: { baseline: BASELINE, onlyRewrite: `${oldImport} -> baseline runtime module`,
+      continuation: { path: continuationPath, sha256: sha256(activeSource), unchangedFromBaseline: true },
       temporaryPaths: [relative(process.cwd(), councilPath), relative(process.cwd(), runtimePath)] } };
   } catch (error) { cleanup(); throw error; }
 }
@@ -393,7 +401,9 @@ export async function runFullGuardBenchmark(rounds = 5, rowCount = 5000) {
         offlineLoopStep: 'From the first guard entry of a model step to the next step first guard entry; includes journal dispatch/receipts/budget and the synchronous fake provider result, excludes setup and final acceptance.',
       }, baseline: { commit: versions.before.commit, modules: versions.before.modules },
       after: { commit: versions.after.commit, modules: versions.after.modules },
-      baselineLoader: { onlyRewrite: versions.loader.onlyRewrite, compiler: 'esbuild TypeScript-to-CJS, experimentalDecorators=true; source functions unchanged', cleanup: 'Both temporary source modules are removed in finally.' },
+      baselineLoader: { onlyRewrite: versions.loader.onlyRewrite, continuation: versions.loader.continuation, compiler: 'esbuild TypeScript-to-CJS, experimentalDecorators=true; source functions unchanged', cleanup: 'Both temporary source modules are removed in finally.' },
+      harness: ['scripts/fixtures/w2-track4/full-guard-benchmark.ts', 'scripts/fixtures/w2-track4/driver-sql-ownership.ts']
+        .map(path => ({ path, sha256: sha256(readFileSync(path, 'utf8')) })),
       environment: { postgresVersion: String((await f.client`SHOW server_version`)[0].server_version), nodeVersion: process.version,
         logicalCpus: require('node:os').availableParallelism(), poolMax: 1, concurrency: 1, datasetRows: rowCount,
         configuration: 'Same owner, model connection, capability and immutable dataset; independent fresh sessions/runs; no team or roster binding.' },
