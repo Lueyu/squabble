@@ -1,0 +1,17 @@
+{
+  "description": "Synthetic fixed financial text, not user holdings or provider receipts. Frozen before estimator results; short, long, tables, JSON, citations and mixed scripts.",
+  "cases": [
+    {"id":"short-cn","text":"营收同比增长12.5%，但经营现金流下降8%。解释差异，不要给买卖建议。"},
+    {"id":"short-en","text":"Revenue rose 12.5% YoY while operating cash flow fell 8%. Explain the divergence without inventing guidance."},
+    {"id":"mixed-ratios","text":"公司2025年Revenue为RMB 12,345.67 million，EBITDA margin 18.2%，净利润同比-3.7%。比较ROE、ROIC与cash conversion cycle；引用[evidence:annual-2025-p87]。"},
+    {"id":"table","text":"|指标 Metric|2024|2025|\n|营业收入 Revenue (亿元)|123.40|145.67|\n|毛利率 Gross margin|31.2%|29.8%|\n|FCF (USD m)|-12.05|+8.71|\n检查单位、汇率与一次性项目，逐项计算同比。"},
+    {"id":"json","text":"核验这份虚构财报数据：{\"ticker\":\"EXAMPLE\",\"currency\":\"HKD\",\"revenue\":1234567890.12,\"debt\":-9876543,\"EPS\":0.0037,\"period\":\"2025-Q4\",\"evidenceIds\":[\"doc:a/12\",\"doc:b/89\"]}。Separate reported facts from assumptions."},
+    {"id":"risk","text":"投资约束：单一标的不超过总资产的10%，禁止融资、期权与做空。Stress test: USD/CNY 7.20→7.65, revenue -15%, financing cost +200 bps. 不得将情景假设写成已发生事实。"},
+    {"id":"citations","text":"[annual-report:2025#p127] 应收账款增加并不自动说明造假；核对账龄、减值、关联交易和经营现金流。[filing:2024-10-K/item7] Distinguish GAAP from non-GAAP adjustments and preserve source IDs."},
+    {"id":"unicode","text":"单位：¥、￥、€、£、USD、HKD；利润−12.5% ≠ 利润下降12.5个百分点。ROE×equity multiplier；2025–2026指预测期。风险提示⚠️：不要混淆净债务/EBITDA与总负债率。"},
+    {"id":"multi-turn","history":["只分析现金流和负债，不推荐股票。","已确认基准现金流为100百万元，引用[cf:1]。"],"text":"在不改变前述限制的条件下，用discount rate 8.5%计算三年现金流110、121、133.1的现值。列明公式和四舍五入误差。"},
+    {"id":"long-bilingual","repeat":24,"text":"Segment A收入增长8.2%，Segment B下降3.4%；合并毛利率为27.6%。Inventory days increased from 42 to 57, receivables from 61 to 73. 核查渠道库存、收入确认政策和有追索权保理，不可将回款延迟直接推断成坏账。引用[financial-note:inventory-17]并区分事实与推断。\n"},
+    {"id":"long-numeric","repeat":20,"text":"Quarter, Revenue(CNY m), EBIT, Net debt, FCF\n2025Q1, 1234.56, 123.45, 987.65, -87.12\n2025Q2, 1357.91, 132.66, 1002.43, 15.77\n根据以上虚构数据核算EBIT margin、净债务变化，禁止把累计值误当单季值。\n"},
+    {"id":"long-en","repeat":20,"text":"Evaluate the fictional issuer's earnings quality. Reconcile net income with operating cash flow, distinguish recurring maintenance capex from expansion capex, and reconcile enterprise value with equity value. Retain citations [10k:cash-flow:31] and quantify uncertainty instead of inventing missing prices.\n"}
+  ]
+}

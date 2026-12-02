@@ -1,0 +1,1012 @@
+{
+  "generatedAt": "2026-12-02T15:30:34.070Z",
+  "node": "v24.16.0",
+  "host": {
+    "platform": "win32",
+    "cpus": 8,
+    "loadAverage": [
+      0,
+      0,
+      0
+    ],
+    "note": "Windows load average is unavailable; shared active development host, alternating sides"
+  },
+  "head": "f68e779370d0a3bc2e11aaa22e56ad7741ce9ac1",
+  "b2Head": "f68e779370d0a3bc2e11aaa22e56ad7741ce9ac1",
+  "sourceHashes": {
+    "server/modules/research-core/ai-sdk-model.adapter.ts": "de5e58d15fb7f9f0d9e4ff5ff2cb25ed327986fa14b204f5055a2262dbe2027e",
+    "server/modules/research-core/model-stream.ts": "456350ceb390e6a152a7c3c730860133ab622abc7e16ccb43345dc25b5e062c7",
+    "../b1/server/modules/llm-budget/llm-budget.rules.ts": "43ff42485c2a4bf47d9a085bdeaa2e505bf10a7f3bb03271eec963c5ae6fc05e",
+    "../b1/server/modules/llm-budget/model-registry.ts": "7b5f60be8faf0c8ec75cd8380669884eadb07d8e1e5a11fd10ab0fa71a82081f",
+    "../b1/server/modules/llm-budget/prompt-prefix.ts": "e0d64d50f921799fd1835be611aabc55f87878a0d88855591d8c81b10f3ac886",
+    "server/modules/telemetry/gateway-metrics.ts": "c65dc53a83060fc66a8231526318b4569fa9e9cb860ebc75d342b263971cd524"
+  },
+  "corpusSha256": "b68a9a0590de1ba8a13e57721afb898b64adc3689ebf9f2a25663131967e29e3",
+  "reference": {
+    "implementation": "python-tiktoken",
+    "version": "0.13.0",
+    "encoding": "o200k_base",
+    "ranksSha256": "f406a602251cf270bb965e4396fde1106a8abe16a05f54106837001eca781a2d",
+    "framing": "3 assistant priming + 3/message + encoded role + encoded content"
+  },
+  "database": {
+    "database": "squabble_w2_bench_test",
+    "version": 160015
+  },
+  "settings": {
+    "batches": 5,
+    "pairs": 4,
+    "pollMs": 2000,
+    "firstDelayMs": 35,
+    "chunkDelayMs": 15,
+    "chunkCount": 6,
+    "warmupCalls": 2,
+    "concurrency": 1
+  },
+  "errors": 0,
+  "gatewayRequests": 42,
+  "aggregateSql": "SELECT mode, provider, model, count(*)::int AS n,\n      percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY visible_ms) AS visible_ms,\n      percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY ttft_ms) AS ttft_ms,\n      percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY total_ms) AS total_ms,\n      percentile_cont(ARRAY[0.5,0.95,0.99]) WITHIN GROUP (ORDER BY tpot_ms) AS tpot_ms\n      FROM w2_samples GROUP BY mode, provider, model ORDER BY mode",
+  "quantiles": [
+    {
+      "mode": "poll",
+      "provider": "loopback-fixture",
+      "model": "fixture-model",
+      "n": 20,
+      "visible_ms": [
+        2016.3998500000016,
+        2025.742129999997,
+        2030.436345999996
+      ],
+      "ttft_ms": null,
+      "total_ms": [
+        144.91315000000031,
+        166.36512999999923,
+        179.82974600000176
+      ],
+      "tpot_ms": null
+    },
+    {
+      "mode": "sse",
+      "provider": "loopback-fixture",
+      "model": "fixture-model",
+      "n": 20,
+      "visible_ms": [
+        54.709099999998216,
+        70.09666499999933,
+        102.75789300000068
+      ],
+      "ttft_ms": [
+        55,
+        70.15000000000003,
+        102.82999999999994
+      ],
+      "total_ms": [
+        221.92380000000048,
+        262.89907499999464,
+        284.40669500000087
+      ],
+      "tpot_ms": [
+        11.772727272727273,
+        14.018181818181818,
+        14.294545454545453
+      ]
+    }
+  ],
+  "batchQuantiles": [
+    {
+      "batch": 0,
+      "mode": "poll",
+      "p50_ms": 2019.562100000001
+    },
+    {
+      "batch": 0,
+      "mode": "sse",
+      "p50_ms": 56.30094999999892
+    },
+    {
+      "batch": 1,
+      "mode": "poll",
+      "p50_ms": 2013.7744500000008
+    },
+    {
+      "batch": 1,
+      "mode": "sse",
+      "p50_ms": 58.22159999999894
+    },
+    {
+      "batch": 2,
+      "mode": "poll",
+      "p50_ms": 2018.045299999998
+    },
+    {
+      "batch": 2,
+      "mode": "sse",
+      "p50_ms": 51.2741999999962
+    },
+    {
+      "batch": 3,
+      "mode": "poll",
+      "p50_ms": 2016.9166000000005
+    },
+    {
+      "batch": 3,
+      "mode": "sse",
+      "p50_ms": 56.912049999999
+    },
+    {
+      "batch": 4,
+      "mode": "poll",
+      "p50_ms": 2010.0145000000011
+    },
+    {
+      "batch": 4,
+      "mode": "sse",
+      "p50_ms": 54.391749999998865
+    }
+  ],
+  "sqlQuantiles": {
+    "insert_roundtrip_ms": [
+      7.421250000001237,
+      29.456554999999387,
+      34.42229299999948
+    ]
+  },
+  "samples": [
+    {
+      "batch": 0,
+      "mode": "poll",
+      "visibleMs": 2022.2279000000017,
+      "ttftMs": null,
+      "totalMs": 183.19590000000244,
+      "tpotMs": null
+    },
+    {
+      "batch": 0,
+      "mode": "sse",
+      "visibleMs": 110.92320000000109,
+      "ttftMs": 111,
+      "totalMs": 289.7836000000025,
+      "tpotMs": 11.272727272727273
+    },
+    {
+      "batch": 0,
+      "mode": "sse",
+      "visibleMs": 54.831999999998516,
+      "ttftMs": 55,
+      "totalMs": 249.75789999999688,
+      "tpotMs": 13.727272727272727
+    },
+    {
+      "batch": 0,
+      "mode": "poll",
+      "visibleMs": 2024.8356999999996,
+      "ttftMs": null,
+      "totalMs": 165.47929999999906,
+      "tpotMs": null
+    },
+    {
+      "batch": 0,
+      "mode": "poll",
+      "visibleMs": 2010.4768000000004,
+      "ttftMs": null,
+      "totalMs": 146.9303,
+      "tpotMs": null
+    },
+    {
+      "batch": 0,
+      "mode": "sse",
+      "visibleMs": 57.769899999999325,
+      "ttftMs": 57,
+      "totalMs": 154.3777999999984,
+      "tpotMs": 7.181818181818182
+    },
+    {
+      "batch": 0,
+      "mode": "sse",
+      "visibleMs": 54.017400000000634,
+      "ttftMs": 54,
+      "totalMs": 201.09530000000086,
+      "tpotMs": 9.727272727272727
+    },
+    {
+      "batch": 0,
+      "mode": "poll",
+      "visibleMs": 2016.8963000000003,
+      "ttftMs": null,
+      "totalMs": 144.26599999999962,
+      "tpotMs": null
+    },
+    {
+      "batch": 1,
+      "mode": "sse",
+      "visibleMs": 55.09200000000055,
+      "ttftMs": 55,
+      "totalMs": 228.65620000000126,
+      "tpotMs": 12.909090909090908
+    },
+    {
+      "batch": 1,
+      "mode": "poll",
+      "visibleMs": 2016.9471000000012,
+      "ttftMs": null,
+      "totalMs": 146.46010000000024,
+      "tpotMs": null
+    },
+    {
+      "batch": 1,
+      "mode": "poll",
+      "visibleMs": 2004.5951999999997,
+      "ttftMs": null,
+      "totalMs": 145.560300000001,
+      "tpotMs": null
+    },
+    {
+      "batch": 1,
+      "mode": "sse",
+      "visibleMs": 61.37319999999818,
+      "ttftMs": 61,
+      "totalMs": 215.1913999999997,
+      "tpotMs": 12.090909090909092
+    },
+    {
+      "batch": 1,
+      "mode": "sse",
+      "visibleMs": 52.26639999999679,
+      "ttftMs": 52,
+      "totalMs": 176.7722999999969,
+      "tpotMs": 9.727272727272727
+    },
+    {
+      "batch": 1,
+      "mode": "poll",
+      "visibleMs": 2019.6551,
+      "ttftMs": null,
+      "totalMs": 132.46879999999874,
+      "tpotMs": null
+    },
+    {
+      "batch": 1,
+      "mode": "poll",
+      "visibleMs": 2010.6018000000004,
+      "ttftMs": null,
+      "totalMs": 139.4339,
+      "tpotMs": null
+    },
+    {
+      "batch": 1,
+      "mode": "sse",
+      "visibleMs": 61.351199999997334,
+      "ttftMs": 61,
+      "totalMs": 228.6944999999978,
+      "tpotMs": 12.090909090909092
+    },
+    {
+      "batch": 2,
+      "mode": "poll",
+      "visibleMs": 2018.073199999999,
+      "ttftMs": null,
+      "totalMs": 135.86740000000282,
+      "tpotMs": null
+    },
+    {
+      "batch": 2,
+      "mode": "sse",
+      "visibleMs": 53.629399999997986,
+      "ttftMs": 53,
+      "totalMs": 247.6498999999967,
+      "tpotMs": 13.181818181818182
+    },
+    {
+      "batch": 2,
+      "mode": "sse",
+      "visibleMs": 50.924199999994016,
+      "ttftMs": 51,
+      "totalMs": 246.68359999999666,
+      "tpotMs": 13.818181818181818
+    },
+    {
+      "batch": 2,
+      "mode": "poll",
+      "visibleMs": 2025.433299999997,
+      "ttftMs": null,
+      "totalMs": 153.85859999999957,
+      "tpotMs": null
+    },
+    {
+      "batch": 2,
+      "mode": "poll",
+      "visibleMs": 2018.017399999997,
+      "ttftMs": null,
+      "totalMs": 129.18179999999847,
+      "tpotMs": null
+    },
+    {
+      "batch": 2,
+      "mode": "sse",
+      "visibleMs": 51.62419999999838,
+      "ttftMs": 52,
+      "totalMs": 213.9930000000022,
+      "tpotMs": 11.090909090909092
+    },
+    {
+      "batch": 2,
+      "mode": "sse",
+      "visibleMs": 46.7838000000047,
+      "ttftMs": 47,
+      "totalMs": 195.78510000000097,
+      "tpotMs": 11
+    },
+    {
+      "batch": 2,
+      "mode": "poll",
+      "visibleMs": 2015.9034000000029,
+      "ttftMs": null,
+      "totalMs": 143.6574000000037,
+      "tpotMs": null
+    },
+    {
+      "batch": 3,
+      "mode": "sse",
+      "visibleMs": 56.749400000000605,
+      "ttftMs": 57,
+      "totalMs": 232.71330000000307,
+      "tpotMs": 12.545454545454545
+    },
+    {
+      "batch": 3,
+      "mode": "poll",
+      "visibleMs": 2031.6098999999958,
+      "ttftMs": null,
+      "totalMs": 139.98519999999553,
+      "tpotMs": null
+    },
+    {
+      "batch": 3,
+      "mode": "poll",
+      "visibleMs": 2019.9233999999997,
+      "ttftMs": null,
+      "totalMs": 160.90729999999894,
+      "tpotMs": null
+    },
+    {
+      "batch": 3,
+      "mode": "sse",
+      "visibleMs": 67.94789999999921,
+      "ttftMs": 68,
+      "totalMs": 251.27120000000286,
+      "tpotMs": 13.272727272727273
+    },
+    {
+      "batch": 3,
+      "mode": "sse",
+      "visibleMs": 57.07469999999739,
+      "ttftMs": 57,
+      "totalMs": 244.81319999999687,
+      "tpotMs": 14.363636363636363
+    },
+    {
+      "batch": 3,
+      "mode": "poll",
+      "visibleMs": 2006.5342999999993,
+      "ttftMs": null,
+      "totalMs": 142.17359999999462,
+      "tpotMs": null
+    },
+    {
+      "batch": 3,
+      "mode": "poll",
+      "visibleMs": 2013.9098000000013,
+      "ttftMs": null,
+      "totalMs": 147.1906999999992,
+      "tpotMs": null
+    },
+    {
+      "batch": 3,
+      "mode": "sse",
+      "visibleMs": 41.983500000002095,
+      "ttftMs": 42,
+      "totalMs": 173.97720000000118,
+      "tpotMs": 9.818181818181818
+    },
+    {
+      "batch": 4,
+      "mode": "poll",
+      "visibleMs": 2014.7138999999952,
+      "ttftMs": null,
+      "totalMs": 146.62389999999868,
+      "tpotMs": null
+    },
+    {
+      "batch": 4,
+      "mode": "sse",
+      "visibleMs": 54.899899999996705,
+      "ttftMs": 55,
+      "totalMs": 261.4840999999942,
+      "tpotMs": 14
+    },
+    {
+      "batch": 4,
+      "mode": "sse",
+      "visibleMs": 54.586199999997916,
+      "ttftMs": 55,
+      "totalMs": 213.83109999999579,
+      "tpotMs": 11.363636363636363
+    },
+    {
+      "batch": 4,
+      "mode": "poll",
+      "visibleMs": 2011.126599999996,
+      "ttftMs": null,
+      "totalMs": 138.47430000000168,
+      "tpotMs": null
+    },
+    {
+      "batch": 4,
+      "mode": "poll",
+      "visibleMs": 2005.1198999999979,
+      "ttftMs": null,
+      "totalMs": 147.78889999999956,
+      "tpotMs": null
+    },
+    {
+      "batch": 4,
+      "mode": "sse",
+      "visibleMs": 41.38749999999709,
+      "ttftMs": 41,
+      "totalMs": 154.4406999999992,
+      "tpotMs": 8.545454545454545
+    },
+    {
+      "batch": 4,
+      "mode": "sse",
+      "visibleMs": 54.197299999999814,
+      "ttftMs": 54,
+      "totalMs": 198.5469000000012,
+      "tpotMs": 11.454545454545455
+    },
+    {
+      "batch": 4,
+      "mode": "poll",
+      "visibleMs": 2008.9024000000063,
+      "ttftMs": null,
+      "totalMs": 141.46360000000277,
+      "tpotMs": null
+    }
+  ],
+  "tokenRows": [
+    {
+      "model": "gpt-4o",
+      "id": "short-cn",
+      "reference": 53,
+      "before": 303,
+      "after": 53,
+      "contentReference": 42,
+      "contentAfter": 42,
+      "beforeErrorPct": 471.6981132075472,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "short-en",
+      "reference": 53,
+      "before": 317,
+      "after": 53,
+      "contentReference": 42,
+      "contentAfter": 42,
+      "beforeErrorPct": 498.1132075471698,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "mixed-ratios",
+      "reference": 84,
+      "before": 379,
+      "after": 84,
+      "contentReference": 73,
+      "contentAfter": 73,
+      "beforeErrorPct": 351.1904761904762,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "table",
+      "reference": 102,
+      "before": 412,
+      "after": 102,
+      "contentReference": 91,
+      "contentAfter": 91,
+      "beforeErrorPct": 303.92156862745094,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "json",
+      "reference": 103,
+      "before": 457,
+      "after": 103,
+      "contentReference": 92,
+      "contentAfter": 92,
+      "beforeErrorPct": 343.6893203883495,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "risk",
+      "reference": 90,
+      "before": 414,
+      "after": 90,
+      "contentReference": 79,
+      "contentAfter": 79,
+      "beforeErrorPct": 360,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "citations",
+      "reference": 91,
+      "before": 429,
+      "after": 91,
+      "contentReference": 80,
+      "contentAfter": 80,
+      "beforeErrorPct": 371.42857142857144,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "unicode",
+      "reference": 98,
+      "before": 420,
+      "after": 98,
+      "contentReference": 87,
+      "contentAfter": 87,
+      "beforeErrorPct": 328.57142857142856,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "multi-turn",
+      "reference": 109,
+      "before": 555,
+      "after": 109,
+      "contentReference": 90,
+      "contentAfter": 90,
+      "beforeErrorPct": 409.17431192660547,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "long-bilingual",
+      "reference": 2236,
+      "before": 7769,
+      "after": 2236,
+      "contentReference": 2225,
+      "contentAfter": 2225,
+      "beforeErrorPct": 247.45080500894457,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "long-numeric",
+      "reference": 1908,
+      "before": 4769,
+      "after": 1908,
+      "contentReference": 1897,
+      "contentAfter": 1897,
+      "beforeErrorPct": 149.9475890985325,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4o",
+      "id": "long-en",
+      "reference": 1168,
+      "before": 6369,
+      "after": 1168,
+      "contentReference": 1157,
+      "contentAfter": 1157,
+      "beforeErrorPct": 445.29109589041093,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "short-cn",
+      "reference": 53,
+      "before": 303,
+      "after": 53,
+      "contentReference": 42,
+      "contentAfter": 42,
+      "beforeErrorPct": 471.6981132075472,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "short-en",
+      "reference": 53,
+      "before": 317,
+      "after": 53,
+      "contentReference": 42,
+      "contentAfter": 42,
+      "beforeErrorPct": 498.1132075471698,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "mixed-ratios",
+      "reference": 84,
+      "before": 379,
+      "after": 84,
+      "contentReference": 73,
+      "contentAfter": 73,
+      "beforeErrorPct": 351.1904761904762,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "table",
+      "reference": 102,
+      "before": 412,
+      "after": 102,
+      "contentReference": 91,
+      "contentAfter": 91,
+      "beforeErrorPct": 303.92156862745094,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "json",
+      "reference": 103,
+      "before": 457,
+      "after": 103,
+      "contentReference": 92,
+      "contentAfter": 92,
+      "beforeErrorPct": 343.6893203883495,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "risk",
+      "reference": 90,
+      "before": 414,
+      "after": 90,
+      "contentReference": 79,
+      "contentAfter": 79,
+      "beforeErrorPct": 360,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "citations",
+      "reference": 91,
+      "before": 429,
+      "after": 91,
+      "contentReference": 80,
+      "contentAfter": 80,
+      "beforeErrorPct": 371.42857142857144,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "unicode",
+      "reference": 98,
+      "before": 420,
+      "after": 98,
+      "contentReference": 87,
+      "contentAfter": 87,
+      "beforeErrorPct": 328.57142857142856,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "multi-turn",
+      "reference": 109,
+      "before": 555,
+      "after": 109,
+      "contentReference": 90,
+      "contentAfter": 90,
+      "beforeErrorPct": 409.17431192660547,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "long-bilingual",
+      "reference": 2236,
+      "before": 7769,
+      "after": 2236,
+      "contentReference": 2225,
+      "contentAfter": 2225,
+      "beforeErrorPct": 247.45080500894457,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "long-numeric",
+      "reference": 1908,
+      "before": 4769,
+      "after": 1908,
+      "contentReference": 1897,
+      "contentAfter": 1897,
+      "beforeErrorPct": 149.9475890985325,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "gpt-4.1",
+      "id": "long-en",
+      "reference": 1168,
+      "before": 6369,
+      "after": 1168,
+      "contentReference": 1157,
+      "contentAfter": 1157,
+      "beforeErrorPct": 445.29109589041093,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "short-cn",
+      "reference": 53,
+      "before": 303,
+      "after": 53,
+      "contentReference": 42,
+      "contentAfter": 42,
+      "beforeErrorPct": 471.6981132075472,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "short-en",
+      "reference": 53,
+      "before": 317,
+      "after": 53,
+      "contentReference": 42,
+      "contentAfter": 42,
+      "beforeErrorPct": 498.1132075471698,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "mixed-ratios",
+      "reference": 84,
+      "before": 379,
+      "after": 84,
+      "contentReference": 73,
+      "contentAfter": 73,
+      "beforeErrorPct": 351.1904761904762,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "table",
+      "reference": 102,
+      "before": 412,
+      "after": 102,
+      "contentReference": 91,
+      "contentAfter": 91,
+      "beforeErrorPct": 303.92156862745094,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "json",
+      "reference": 103,
+      "before": 457,
+      "after": 103,
+      "contentReference": 92,
+      "contentAfter": 92,
+      "beforeErrorPct": 343.6893203883495,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "risk",
+      "reference": 90,
+      "before": 414,
+      "after": 90,
+      "contentReference": 79,
+      "contentAfter": 79,
+      "beforeErrorPct": 360,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "citations",
+      "reference": 91,
+      "before": 429,
+      "after": 91,
+      "contentReference": 80,
+      "contentAfter": 80,
+      "beforeErrorPct": 371.42857142857144,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "unicode",
+      "reference": 98,
+      "before": 420,
+      "after": 98,
+      "contentReference": 87,
+      "contentAfter": 87,
+      "beforeErrorPct": 328.57142857142856,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "multi-turn",
+      "reference": 109,
+      "before": 555,
+      "after": 109,
+      "contentReference": 90,
+      "contentAfter": 90,
+      "beforeErrorPct": 409.17431192660547,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "long-bilingual",
+      "reference": 2236,
+      "before": 7769,
+      "after": 2236,
+      "contentReference": 2225,
+      "contentAfter": 2225,
+      "beforeErrorPct": 247.45080500894457,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "long-numeric",
+      "reference": 1908,
+      "before": 4769,
+      "after": 1908,
+      "contentReference": 1897,
+      "contentAfter": 1897,
+      "beforeErrorPct": 149.9475890985325,
+      "afterErrorPct": 0
+    },
+    {
+      "model": "o3-mini",
+      "id": "long-en",
+      "reference": 1168,
+      "before": 6369,
+      "after": 1168,
+      "contentReference": 1157,
+      "contentAfter": 1157,
+      "beforeErrorPct": 445.29109589041093,
+      "afterErrorPct": 0
+    }
+  ],
+  "prefix": {
+    "rows": [
+      {
+        "mode": "before",
+        "commonContentTokens": 7,
+        "inputTokens": 4196,
+        "cachedTokens": 0,
+        "eligibleRatio": 0,
+        "coldCostUsd": 0.009416,
+        "warmCostUsd": 0.009416,
+        "twoCallTaskCostUsd": 0.018832
+      },
+      {
+        "mode": "after",
+        "commonContentTokens": 4142,
+        "inputTokens": 4195,
+        "cachedTokens": 4096,
+        "eligibleRatio": 0.9764004767580453,
+        "coldCostUsd": 0.009414,
+        "warmCostUsd": 0.00327,
+        "twoCallTaskCostUsd": 0.012684
+      }
+    ],
+    "price": {
+      "inputUsdPerMillion": 2,
+      "cachedInputUsdPerMillion": 0.5,
+      "outputUsdPerMillion": 8
+    },
+    "payloadHashes": [
+      "068131167d4b10c294548cbf61bb9f06aa45cc5d963c3194e3d59903cc81e6b7",
+      "0e853e0df2b9d544628b268393d88f48ac3ca99738acdbd61d5592546369e5bc",
+      "8945aed39ff9da35987dba60af0f7bc9baf38e2f6c203f67ef8f4206671ea09e",
+      "02a54d3838a98bb3f4d25a685987d10dc55ebd32993fbe90e860a287427aab88"
+    ],
+    "policy": "modeled minimum 1024, blocks 128; cold first + warm second"
+  },
+  "productionSql": [
+    "\n    select \"telemetry_spans\".\"provider\" as provider, \"telemetry_spans\".\"model\" as model,\n      count(*) filter (where \"telemetry_spans\".\"kind\" = $1)::int as attempts,\n      count(*) filter (where \"telemetry_spans\".\"name\" = $2)::int as \"schemaChecks\",\n      count(*) filter (where \"telemetry_spans\".\"name\" = $3 and \"telemetry_spans\".\"error_code\"='LLM_INVALID_JSON')::int as \"invalidJson\",\n      (count(*) filter (where \"telemetry_spans\".\"name\" = $4 and \"telemetry_spans\".\"error_code\"='LLM_INVALID_JSON'))::float8\n        / nullif(count(*) filter (where \"telemetry_spans\".\"name\" = $5), 0) as \"invalidJsonRate\",\n      jsonb_build_object($6::text, jsonb_build_object('count', count(\"telemetry_spans\".\"queue_ms\"), 'p50', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"queue_ms\"))[1],\n      'p95', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"queue_ms\"))[2], 'p99', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"queue_ms\"))[3]), $7::text, jsonb_build_object('count', count(\"telemetry_spans\".\"guard_ms\"), 'p50', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"guard_ms\"))[1],\n      'p95', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"guard_ms\"))[2], 'p99', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"guard_ms\"))[3]), $8::text, jsonb_build_object('count', count(\"telemetry_spans\".\"assemble_ms\"), 'p50', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"assemble_ms\"))[1],\n      'p95', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"assemble_ms\"))[2], 'p99', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"assemble_ms\"))[3]), $9::text, jsonb_build_object('count', count(\"telemetry_spans\".\"ttft_ms\"), 'p50', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"ttft_ms\"))[1],\n      'p95', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"ttft_ms\"))[2], 'p99', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"ttft_ms\"))[3]), $10::text, jsonb_build_object('count', count(\"telemetry_spans\".\"tpot_ms\"), 'p50', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"tpot_ms\"))[1],\n      'p95', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"tpot_ms\"))[2], 'p99', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"tpot_ms\"))[3]), $11::text, jsonb_build_object('count', count(\"telemetry_spans\".\"total_ms\"), 'p50', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"total_ms\"))[1],\n      'p95', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"total_ms\"))[2], 'p99', (percentile_cont(array[0.5, 0.95, 0.99]) within group (order by \"telemetry_spans\".\"total_ms\"))[3])) as stages\n    from \"telemetry_spans\"\n    where (true and (\"telemetry_spans\".\"kind\" = $12 or \"telemetry_spans\".\"name\" = $13)) and \"telemetry_spans\".\"completed_at\" is not null\n    group by \"telemetry_spans\".\"provider\", \"telemetry_spans\".\"model\"\n    order by provider nulls last, model nulls last"
+  ],
+  "productionQuantiles": [
+    {
+      "provider": "loopback-fixture",
+      "model": "fixture-model:poll",
+      "attempts": 20,
+      "schemaChecks": 0,
+      "invalidJson": 0,
+      "invalidJsonRate": null,
+      "stages": {
+        "tpot": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        },
+        "ttft": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        },
+        "guard": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        },
+        "queue": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        },
+        "total": {
+          "p50": 144.91315000000031,
+          "p95": 166.36512999999923,
+          "p99": 179.82974600000176,
+          "count": 20
+        },
+        "assemble": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        }
+      }
+    },
+    {
+      "provider": "loopback-fixture",
+      "model": "fixture-model:sse",
+      "attempts": 20,
+      "schemaChecks": 0,
+      "invalidJson": 0,
+      "invalidJsonRate": null,
+      "stages": {
+        "tpot": {
+          "p50": 11.772727272727273,
+          "p95": 14.018181818181818,
+          "p99": 14.294545454545453,
+          "count": 20
+        },
+        "ttft": {
+          "p50": 55,
+          "p95": 70.15000000000003,
+          "p99": 102.82999999999994,
+          "count": 20
+        },
+        "guard": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        },
+        "queue": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        },
+        "total": {
+          "p50": 221.92380000000048,
+          "p95": 262.89907499999464,
+          "p99": 284.40669500000087,
+          "count": 20
+        },
+        "assemble": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "count": 0
+        }
+      }
+    }
+  ],
+  "productionQueryMs": 9.377099999997881,
+  "tokenGatePassed": true,
+  "guard": {
+    "status": "pending B4 integration; deliberately unmeasured"
+  }
+}
