@@ -12,10 +12,11 @@ const built = (path) => require(resolve(root, 'dist/server', path));
 function sandboxUrl(raw) {
   assert.ok(raw, 'Set SQU_ACCEPTANCE_DATABASE_URL to the dedicated acceptance database');
   const url = URL.parse(raw);
+  const ciDatabase = url?.host === '127.0.0.1:55491' && url.pathname === '/squ_acceptance_test';
+  const localDatabase = url?.host === '127.0.0.1:55450' && /^\/(?:[a-z0-9]+_)*test$/u.test(url.pathname);
   assert.ok(url && ['postgres:', 'postgresql:'].includes(url.protocol) &&
-    url.hostname === '127.0.0.1' && /test/iu.test(decodeURIComponent(url.pathname.slice(1))) &&
-    url.username && !url.search && !url.hash,
-  'Expected an explicit PostgreSQL URL for a loopback test database without parameters');
+    (ciDatabase || localDatabase) && url.username && !url.search && !url.hash,
+  'Expected the dedicated CI database or a loopback test database on port 55450');
   return url;
 }
 
@@ -92,8 +93,16 @@ async function startSandbox(rawUrl, output) {
   }
 
   try {
-    const [identity] = await sql`select current_database() as name, host(inet_server_addr()) as address, inet_server_port() as port`;
-    assert.deepEqual({ ...identity }, { name: databaseName, address: '127.0.0.1', port: databasePort });
+    const [identity] = await sql`select current_database() as name, host(inet_server_addr()) as address,
+      inet_server_port() as port, inet_server_addr() <<= any(array[
+        inet '10.0.0.0/8', inet '172.16.0.0/12', inet '192.168.0.0/16'
+      ]) as private_address`;
+    assert.equal(identity.name, databaseName);
+    const direct = identity.address === '127.0.0.1' && identity.port === databasePort;
+    // Docker reports its internal interface and port for a published loopback socket.
+    const published = databasePort === 55450 && identity.port === 5432 &&
+      (identity.private_address === true || identity.address === '127.0.0.1');
+    assert.ok(direct || published, 'Unexpected server endpoint for the dedicated acceptance database');
     await sql`create schema ${sql(schema)}`;
     schemaCreated = true;
     const [location] = await sql`select current_schema() as name`;

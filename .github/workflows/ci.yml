@@ -21,11 +21,15 @@ jobs:
           POSTGRES_DB: squabble_test
         ports:
           - 5432:5432
+          - 55450:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d squabble_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Legacy recovery fixtures replay persisted requests from f68e779.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -48,6 +52,8 @@ jobs:
         run: npm run lint
 
       - name: Verify contributor skill and knowledge helpers
+        env:
+          OPS_REPORT_TEST_DATABASE_URL: postgres://postgres:test-only@localhost:55450/squabble_test
         run: |
           npm run test:context
           npm run check:context
@@ -99,6 +105,7 @@ jobs:
         env:
           PGPASSWORD: test-only
         run: |
+          createdb -h 127.0.0.1 -p 55450 -U postgres squabble_w2_b4_test
           psql -h localhost -U postgres -d squabble_test -v ON_ERROR_STOP=1 -f scripts/db/01_schema.sql
           node scripts/db/list-startup-migrations.cjs > "$RUNNER_TEMP/startup-migrations.txt"
           while IFS= read -r migration; do
@@ -107,6 +114,9 @@ jobs:
 
       - name: Run server tests
         env:
+          MIGRATION_TEST_DATABASE_URL: postgres://postgres:test-only@localhost:55450/squabble_test
+          MCP_TEST_DATABASE_URL: postgres://postgres:test-only@localhost:55450/squabble_test
+          W2_B4_TEST_DATABASE_URL: postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_b4_test
           AGENT_ROSTER_TEST_DATABASE_URL: postgres://postgres:test-only@localhost:5432/squabble_test
           A2A_TEST_DATABASE_URL: postgres://postgres:test-only@localhost:5432/squabble_test
           TEAM_TEST_DATABASE_URL: postgres://postgres:test-only@localhost:5432/squabble_test

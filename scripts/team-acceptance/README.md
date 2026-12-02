@@ -2,7 +2,8 @@
 
 Run from the checkout that contains the client and server builds you want to
 verify. Use the pinned Playwright Chromium and FFmpeg, and a disposable
-PostgreSQL cluster with an empty **squ_acceptance_test** database on port 55491.
+PostgreSQL cluster on loopback. CI uses **squ_acceptance_test** on port 55491.
+For local acceptance, use port 55450 with a fresh database such as **squabble_w2_test**.
 The role needs to create and drop its own schemas.
 
 ```powershell

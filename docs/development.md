@@ -153,7 +153,8 @@ required verification until desktop development is explicitly resumed.
 
 After `npm run build:web`, run `npm run test:team-acceptance` with
 `SQU_ACCEPTANCE_DATABASE_URL` pointing to an explicit PostgreSQL URL on
-`127.0.0.1` whose database name contains `test`. The harness checks the actual
+`127.0.0.1`. Use `55491/squ_acceptance_test` in CI or a disposable test
+database on port 55450, for example `55450/squabble_w2_test`. The harness checks the actual
 database identity, creates a fresh schema and restricts sockets to that database
 port and its temporary app listener. Model and local-agent responses are fictional;
 no personal instance or paid provider is used. URL query parameters are rejected.

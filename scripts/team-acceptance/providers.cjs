@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const axios = require('axios');
 const dns = require('node:dns/promises');
 const { resolve } = require('node:path');
+const { Readable } = require('node:stream');
 
 const endpoint = 'https://squabble-model.acceptance.example.com';
 const apiKey = 'fictional-acceptance-token';
@@ -53,7 +54,7 @@ function researchReply(system, input, proposeExecution = false) {
     skillVersions: input.skills.map(({ id, version, hash }) => ({ id, version, hash })),
     response: { thesis: summary, evidencePoints: ['The account holds fictional positions.'],
       risks: ['The controlled quote dataset is limited.'], nextChecks: ['Review the next priced observation.'] },
-    researchStance: 'cautious',
+    ...(input.task.key === 'summary' ? { researchStance: 'cautious' } : {}),
     ...(executionPlan ? { executionPlan } : {}),
   };
 }
@@ -127,7 +128,7 @@ function installProviders() {
     let data;
     if (url.origin === endpoint && /^\/v1\/chat\/completions$/u.test(url.pathname)) {
       assert.equal(config.headers.get('Authorization'), 'Bearer ' + apiKey);
-      const { messages, model } = JSON.parse(config.data);
+      const { messages, model, stream } = JSON.parse(config.data);
       assert.equal(model, 'acceptance-model');
       const user = messages.findLast(message => message.role === 'user').content;
       const test = user === 'Reply with OK only.';
@@ -144,6 +145,17 @@ function installProviders() {
       data = { id: 'acceptance-' + calls.length, model, created: Math.floor(Date.now() / 1000),
         choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 30, completion_tokens: 12, total_tokens: 42 } };
+      if (stream) {
+        const { id, created, usage } = data;
+        const frames = [
+          { id, created, model, choices: [{ index: 0, delta: { content }, finish_reason: null }] },
+          { id, created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+          { id, created, model, choices: [], usage },
+        ];
+        return { config, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
+          data: Readable.from([...frames.map(frame => Buffer.from('data: ' + JSON.stringify(frame) + '\n\n')),
+            Buffer.from('data: [DONE]\n\n')]) };
+      }
     } else if (url.origin === 'https://api.frankfurter.dev' && url.pathname === '/v1/latest') {
       data = { date: new Date(at.getTime() - 86_400_000).toISOString().slice(0, 10), rates: { HKD: 8, CNY: 1 / 0.14 } };
     } else if (!fixture.missingQuotes && url.origin === 'https://query1.finance.yahoo.com' &&
