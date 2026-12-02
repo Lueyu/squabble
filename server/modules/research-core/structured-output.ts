@@ -9,6 +9,29 @@ export interface StructuredOutput<T = unknown> {
   schemaInMessages?: boolean;
 }
 
+/** A compact schema-derived prompt describes shape; complete bounds/refinements
+ * stay in the wire schema and local validator rather than consuming the context twice. */
+export function structuredOutputInstruction(output: StructuredOutput): string {
+  const source = z.toJSONSchema(output.schema, { target: 'draft-7' });
+  function shape(node: z.core.JSONSchema.JSONSchema): unknown {
+    if (node.const !== undefined) return node.const;
+    if (node.enum) return node.enum.join('|');
+    if (node.anyOf) {
+      const choices = node.anyOf.map(child => typeof child === 'boolean' ? 'unknown' : shape(child));
+      return choices.every(choice => typeof choice === 'string') ? choices.join('|') : { union: choices };
+    }
+    if (node.properties) {
+      const required = new Set(node.required ?? []);
+      return Object.fromEntries(Object.entries(node.properties).map(([key, child]) =>
+        [required.has(key) ? key : `${key}?`, typeof child === 'boolean' ? 'unknown' : shape(child)]));
+    }
+    if (node.items && !Array.isArray(node.items) && typeof node.items !== 'boolean') return [shape(node.items)];
+    return node.format ?? (Array.isArray(node.type) ? node.type.join('|') : node.type) ?? node.$ref ?? 'unknown';
+  }
+  const description = JSON.stringify(shape(source));
+  return `${description.includes('?"') ? 'JSON (? optional): ' : 'JSON:'}${description}`;
+}
+
 /** Strict providers require all object keys; optional keys use an explicit null sentinel on the wire. */
 export function strictOutputSchema(output: StructuredOutput): z.core.JSONSchema.JSONSchema {
   const schema = z.toJSONSchema(output.schema, { target: 'draft-7' });

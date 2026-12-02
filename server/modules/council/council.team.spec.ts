@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { teamCouncilMembers, teamTaskPlan, dependentTeamWorkKeys, parseSavedTeamResponse } from './council.team';
+import { validateDelivery } from './council.tasks';
 import type { TeamExecutionContext } from '../../../shared/team-workspace.interface';
 
 const context = { plan: { leadRoleId: 'lead', work: [
@@ -36,6 +37,19 @@ test('retry invalidates every downstream summary while retaining unrelated branc
 test('saved-response parsing preserves JSON and never puts private malformed text in errors', () => {
   assert.deepEqual(parseSavedTeamResponse({ text: '```json\n{"ok":true}\n```' }), { ok: true });
   assert.throws(() => parseSavedTeamResponse({ text: 'private model text' }), { message: 'LLM_INVALID_JSON' });
+});
+
+test('strict wire receipts reparse with the original schema and null mode without another model call', () => {
+  const content = { conclusion: 'Gap', evidenceIds: [], asOf: '2026-12-03', currency: null, units: 'ratio',
+    assumptions: [], gaps: ['Missing source'], skillVersions: [], researchStance: null, thesisCandidates: null,
+    response: { thesis: 'Gap', evidencePoints: [], risks: [], nextChecks: [], details: null } };
+  const saved = { text: JSON.stringify(content), schemaName: 'research_delivery', strictJsonSchema: true };
+  const value = parseSavedTeamResponse(saved);
+  const delivery = validateDelivery(value, new Set(), []);
+  assert.equal(delivery.response.details, undefined);
+  assert.equal(delivery.currency, null);
+  assert.throws(() => parseSavedTeamResponse({ ...saved, strictJsonSchema: false }), /LLM_INVALID_JSON/);
+  assert.throws(() => parseSavedTeamResponse({ ...saved, schemaName: 'unknown' }), /LLM_INVALID_JSON/);
 });
 
 test('team execution retains exact friend identity and personality alongside role responsibility', () => {

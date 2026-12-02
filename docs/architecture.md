@@ -33,9 +33,11 @@ charge and stop. Zod schemas used by workflow decoding also own delivery
 structure validation; citation/pin checks remain in Council. Report revisions
 and blueprint proposals use typed decoding, with HTTP abort propagated for
 synchronous proposals. Model-attempt timing and separate task-kind schema
-validation spans are metadata-only. These are refinements inside the existing
-core-to-model and core-to-capture edges, so no new diagram ownership edge is
-needed. Full integration gates and B3 storage remain maintainer-owned. See
+validation spans are metadata-only. Raw saved team responses also pin the
+schema/null decoding mode for local recovery; valuation parameters retain their
+dedicated schema, while the server calculator still owns arithmetic. These are
+refinements inside the existing core-to-model and core-to-capture edges, so no
+new writer, persistence table or diagram ownership edge is needed. Full integration gates and B3 storage remain maintainer-owned. See
 [ADR 0003](adr/0003-at-most-once-billing-vs-gateway-failover.md).
 
 | Boundary | Responsibility | Dependency direction |

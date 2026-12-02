@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { researchDeliverySchema, researchReviewSchema, researchBatchReviewSchema, reportRevisionSchema } from './council-model-schemas';
+import { researchDeliverySchema, researchValuationDeliverySchema, researchReviewSchema, researchBatchReviewSchema, reportRevisionSchema } from './council-model-schemas';
 import { candidateBlueprintSchema } from '../teams/team-blueprint-planner.rules';
-import { structuredResponseFormat } from '../research-core/structured-output';
+import { structuredResponseFormat, decodeStructured, structuredOutputInstruction } from '../research-core/structured-output';
 import { validateDelivery } from './council.tasks';
 
 test('production delivery and review export their actual Zod acceptance contracts', () => {
@@ -20,7 +20,7 @@ test('production delivery and review export their actual Zod acceptance contract
 });
 
 test('all production output contracts emit closed objects with complete required keys and no default/const annotations', () => {
-  const contracts = { delivery: researchDeliverySchema, review: researchReviewSchema,
+  const contracts = { delivery: researchDeliverySchema, valuation: researchValuationDeliverySchema, review: researchReviewSchema,
     batch: researchBatchReviewSchema, revision: reportRevisionSchema, blueprint: candidateBlueprintSchema };
   for (const [name, schema] of Object.entries(contracts)) {
     const wire = structuredResponseFormat({ name, schema }, true).json_schema.schema;
@@ -40,4 +40,20 @@ test('all production output contracts emit closed objects with complete required
     inspect(wire);
     if (name === 'blueprint') assert.deepEqual(wire.properties.schemaVersion, { type: 'number', enum: [1] });
   }
+});
+
+test('valuation decoding retains the calculator scenario and compact prompts keep the full schema authoritative', () => {
+  const output = { name: 'valuation', schema: researchValuationDeliverySchema };
+  const content = { conclusion: 'Sensitivity only', evidenceIds: [], asOf: '2026-12-03', currency: null,
+    units: 'ratio', assumptions: [], gaps: ['Verify inputs'], skillVersions: [],
+    response: { thesis: 'Sensitivity only', evidencePoints: [], risks: [], nextChecks: [] },
+    valuationScenario: { metric: 'earnings', multiples: { bear: 10, base: 15, bull: 20 } } };
+  const parsed = decodeStructured(JSON.stringify(content), output, true);
+  assert.deepEqual(parsed.diagnostics, []);
+  assert.deepEqual((parsed.data as typeof content).valuationScenario, content.valuationScenario);
+  const wire = structuredResponseFormat(output, true).json_schema.schema;
+  assert.ok(wire.required.includes('valuationScenario'));
+  const prompt = structuredOutputInstruction(output);
+  assert.match(prompt, /valuationScenario/u);
+  assert.ok(prompt.length < 1800, 'do not consume the 6000-token context with JSON Schema metadata');
 });
