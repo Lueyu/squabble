@@ -121,3 +121,31 @@ test('deleting an exact report source hides that cycle while preserving unrelate
   await assert.rejects(service.detail(owner, owned.runId), /TELEMETRY_RUN_NOT_FOUND/);
   assert.equal((await service.workspace(owner, { from: '2026-11-11', to: '2026-11-11' })).total, 0);
 }));
+
+test('gateway populations stay in PostgreSQL, including windows above the workspace trace limit', async () => fixture(async ({ service, db, client, owner, other }) => {
+  const query = { from: '2026-11-11', to: '2026-11-11' };
+  const model = { provider: 'fixture', model: 'mock', name: 'model-attempt' };
+  await db.insert(telemetrySpans).values([
+    { ...span(owner, 'stream1', 'completed', 120), ...model, ttftMs: 10, totalMs: 120 },
+    { ...span(owner, 'stream2', 'completed', 160), ...model, ttftMs: 30, totalMs: 160 },
+    { ...span(owner, 'buffered', 'completed', 140), ...model, ttftMs: null, totalMs: 140 },
+    { ...span(other, 'foreign', 'completed', 120), ...model, ttftMs: 999 },
+    { ...span(owner, 'schema-bad', 'failed', 0), ...model, kind: 'task', name: 'model-schema-validation', errorCode: 'LLM_INVALID_JSON' },
+    { ...span(owner, 'schema-ok', 'completed', 0), ...model, kind: 'task', name: 'model-schema-validation' },
+  ]);
+  const deleted = await session(client, owner);
+  await db.insert(telemetrySpans).values({ ...span(owner, 'hidden', 'completed', 10), ...model, sessionId: deleted.id, ttftMs: 1 });
+  await db.update(councilSessions).set({ deletedAt: new Date() }).where(eq(councilSessions.id, deleted.id));
+  await client`insert into telemetry_spans(owner,id,run_id,source_id,kind,name,scene,title,status,started_at,completed_at,model)
+    select ${owner}, 'extra:'||i, 'r:'||i, 'extra:'||i, 'model', 'model-attempt', 'analysis', 'fixture', 'completed',
+      ${at.toISOString()}, ${at.toISOString()}, 'other' from generate_series(1,20001) i`;
+  const groups = await service.gateway(owner, query);
+  const group = groups.find(item => item.model === 'mock')!;
+  assert.equal(group.attempts, 3);
+  assert.equal(group.invalidJsonRate, 0.5);
+  assert.deepEqual(group.stages.ttft, { count: 2, p50: 20, p95: 29, p99: 29.8 });
+  assert.equal(group.stages.total.count, 3);
+  const legacy = groups.find(item => item.model === 'other')!;
+  assert.equal(legacy.attempts, 20001);
+  assert.deepEqual(legacy.stages.ttft, { count: 0, p50: null, p95: null, p99: null });
+}));

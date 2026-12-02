@@ -6,8 +6,9 @@ import { councilMemberAttempts } from '../../database/simple-council.schema';
 import { councilResearchTasks } from '../../database/research-workflow.schema';
 import { telemetryFeedback, telemetrySpans } from '../../database/telemetry.schema';
 import { lockMemoryOwner } from '../research-memory/research-memory.fence';
-import { buildTelemetry, effectiveAgentKey, knownSum, normalizeTelemetryFilters, p95, telemetryExecutions, validateFeedback, type NormalizedTelemetryFilters,
+import { buildTelemetry, effectiveAgentKey, knownSum, normalizeTelemetryFilters, telemetryExecutions, validateFeedback, type NormalizedTelemetryFilters,
   type TelemetryFacts, type TelemetryProjection, type TelemetrySessionFact, type TelemetryMessageFact } from './telemetry.rules';
+import { aggregateGatewayStages } from './gateway-metrics';
 import { getTelemetryIntegration } from './telemetry-langfuse';
 import { TelemetryCaptureService } from './telemetry-capture.service';
 import { matchesExecutionFilters, TELEMETRY_DIMENSION_KEYS, telemetryDimensions } from './telemetry-identity.rules';
@@ -35,6 +36,20 @@ function ratio(values: Array<boolean | null>): TelemetryRatio {
   return { numerator, denominator: known.length, value: known.length ? numerator / known.length : null };
 }
 
+function visibleSources(owner: string) {
+  return and(
+    // Native/model task IDs can refer to a persistent council task even when sessionId was unavailable at capture time.
+    sql`not exists(select 1 from council_sessions s where s.owner=${owner} and (s.id::text=${telemetrySpans.sourceId} or s.task_id::text=${telemetrySpans.sourceId} or s.id::text=${telemetrySpans.sessionId}) and s.deleted_at is not null)`,
+    sql`(${telemetrySpans.sessionId} is null or exists(select 1 from council_sessions s where s.owner=${owner} and s.id::text=${telemetrySpans.sessionId} and s.deleted_at is null))`,
+    sql`not exists(select 1 from research_document_versions v where v.owner=${owner} and (v.deleted_at is not null or v.revoked_at is not null)
+      and (v.id::text=${telemetrySpans.sourceId} or (v.change_reason is null and v.source->>'type'='council' and v.source->>'id'=${telemetrySpans.sourceId})))`,
+    sql`not exists(select 1 from council_reports r join research_document_versions v on v.owner=r.owner and (v.id=r.research_version_id or (v.change_reason is null and v.source->>'type'='council' and v.source->>'id'=r.id::text))
+      where r.owner=${owner} and (v.deleted_at is not null or v.revoked_at is not null) and r.session_id::text=${telemetrySpans.sessionId}
+        and (${telemetrySpans.revision} is null or r.revision=${telemetrySpans.revision})
+        and (r.coverage->>'cycleId' is null or ${telemetrySpans.runId}=concat('research:',r.session_id::text,':',r.revision::text,':',r.coverage->>'cycleId')))`,
+  );
+}
+
 @Injectable()
 export class TelemetryService {
   constructor(@Inject(DRIZZLE_DATABASE) private readonly db: PostgresJsDatabase, @Optional() private readonly capture?: TelemetryCaptureService) {}
@@ -58,6 +73,16 @@ export class TelemetryService {
         if (run.status === 'completed') point.completed++; else if (run.status === 'failed') point.failed++; else point.other++;
         trends.set(date, point);
       }
+      // Legacy logical runs include reconstructed receipts, including runs with no model spans.
+      const durations = runs.filter(run => run.status === 'completed' && run.durationMs !== null)
+        .map(run => ({ population: 'overview', milliseconds: run.durationMs }));
+      const agents = this.agents(projections, facts, filters, durations);
+      const quantiles = durations.length ? await tx.execute<{ population: string; p95: number }>(sql`
+        select population, percentile_disc(0.95) within group (order by milliseconds) as p95
+        from jsonb_to_recordset(${JSON.stringify(durations)}::jsonb) as d(population text, milliseconds float8)
+        group by population`) : [];
+      const byPopulation = new Map(quantiles.map(row => [row.population, row.p95] as const));
+      for (const agent of agents) agent.p95DurationMs = byPopulation.get(agent.id) ?? null;
       const terminal = runs.filter(run => ['completed', 'failed'].includes(run.status));
       const feedback = runs.length ? await tx.select({ rating: telemetryFeedback.rating }).from(telemetryFeedback)
         .where(and(eq(telemetryFeedback.owner, owner), inArray(telemetryFeedback.runId, runs.map(run => run.id)))) : [];
@@ -66,16 +91,23 @@ export class TelemetryService {
           failedRuns: runs.filter(run => run.status === 'failed').length, cancelledRuns: runs.filter(run => run.status === 'cancelled').length,
           runningRuns: runs.filter(run => ['running', 'queued'].includes(run.status)).length, unknownRuns: runs.filter(run => run.status === 'unknown').length,
           completionRate: terminal.length ? terminal.filter(run => run.status === 'completed').length / terminal.length : null,
-          p95DurationMs: p95(runs.filter(run => run.status === 'completed').map(run => run.durationMs)), totalTokens: knownSum(runs.map(run => run.totalTokens)),
+          p95DurationMs: byPopulation.get('overview') ?? null, totalTokens: knownSum(runs.map(run => run.totalTokens)),
           estimatedCostUsd: knownSum(runs.map(run => run.estimatedCostUsd)), knownUsageRuns,
           tokenCoverageRate: runs.length ? knownUsageRuns / runs.length : null, trends: [...trends.values()].sort((a, b) => a.date.localeCompare(b.date)) },
-        agents: this.agents(projections, facts, filters), runs: runs.slice(filters.offset, filters.offset + filters.limit),
+        agents, runs: runs.slice(filters.offset, filters.offset + filters.limit),
         quality: { completeDelivery: ratio(projections.map(item => item.quality.completeDelivery)),
           traceableEvidence: ratio(projections.map(item => item.quality.traceableEvidence)), reverseCheck: ratio(projections.map(item => item.quality.reverseCheck)),
           adoption: ratio(projections.map(item => item.quality.adoption)), evaluationAvailable: false,
           feedback: { positive: feedback.filter(item => item.rating === 'positive').length, negative: feedback.filter(item => item.rating === 'negative').length } },
         integration: getTelemetryIntegration(), limitations: this.limitations(owner) };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  }
+
+  /** Aggregates the entire requested window in the database without loading individual traces. */
+  async gateway(owner: string, query: Record<string, unknown>) {
+    const { from, to } = normalizeTelemetryFilters({ from: query.from, to: query.to });
+    return aggregateGatewayStages(this.db, and(eq(telemetrySpans.owner, owner), visibleSources(owner),
+      gte(telemetrySpans.startedAt, new Date(from)), lte(telemetrySpans.startedAt, new Date(to))));
   }
 
   async detail(owner: string, id: string): Promise<TelemetryRunDetail> {
@@ -158,38 +190,31 @@ export class TelemetryService {
     const captured = bounded(await db.select().from(telemetrySpans).where(and(eq(telemetrySpans.owner, owner),
       runId ? eq(telemetrySpans.runId, runId) : sql`${telemetrySpans.runId} in (select candidate.run_id from telemetry_spans candidate where candidate.owner=${owner}
         and candidate.started_at >= ${filters.from}::timestamptz and candidate.started_at <= ${filters.to}::timestamptz group by candidate.run_id limit ${MAX_FACTS + 1})`,
-      // Native/model task IDs can refer to a persistent council task even when sessionId was unavailable at capture time.
-      sql`not exists(select 1 from council_sessions s where s.owner=${owner} and (s.id::text=${telemetrySpans.sourceId} or s.task_id::text=${telemetrySpans.sourceId} or s.id::text=${telemetrySpans.sessionId}) and s.deleted_at is not null)`,
-      sql`(${telemetrySpans.sessionId} is null or exists(select 1 from council_sessions s where s.owner=${owner} and s.id::text=${telemetrySpans.sessionId} and s.deleted_at is null))`,
-      sql`not exists(select 1 from research_document_versions v where v.owner=${owner} and (v.deleted_at is not null or v.revoked_at is not null)
-        and (v.id::text=${telemetrySpans.sourceId} or (v.change_reason is null and v.source->>'type'='council' and v.source->>'id'=${telemetrySpans.sourceId})))`,
-      sql`not exists(select 1 from council_reports r join research_document_versions v on v.owner=r.owner and (v.id=r.research_version_id or (v.change_reason is null and v.source->>'type'='council' and v.source->>'id'=r.id::text))
-        where r.owner=${owner} and (v.deleted_at is not null or v.revoked_at is not null) and r.session_id::text=${telemetrySpans.sessionId}
-          and (${telemetrySpans.revision} is null or r.revision=${telemetrySpans.revision})
-          and (r.coverage->>'cycleId' is null or ${telemetrySpans.runId}=concat('research:',r.session_id::text,':',r.revision::text,':',r.coverage->>'cycleId')))`)).limit(MAX_FACTS + 1), MAX_FACTS);
+      visibleSources(owner))).limit(MAX_FACTS + 1), MAX_FACTS);
     facts.captured = captured.map(row => ({ ...row, startedAt: row.startedAt.toISOString(), completedAt: row.completedAt?.toISOString() ?? null,
       estimatedCostUsd: row.estimatedCostUsd === null ? null : Number(row.estimatedCostUsd) }));
     return facts;
   }
 
-  private agents(projections: TelemetryProjection[], facts: TelemetryFacts, filters: NormalizedTelemetryFilters): TelemetryAgent[] {
-    const groups = new Map<string, { agent: TelemetryAgent; durations: Array<number | null>; tokens: Array<number | null>; costs: Array<number | null> }>();
+  private agents(projections: TelemetryProjection[], facts: TelemetryFacts, filters: NormalizedTelemetryFilters,
+    durations: Array<{ population: string; milliseconds: number }>): TelemetryAgent[] {
+    const groups = new Map<string, { agent: TelemetryAgent; tokens: Array<number | null>; costs: Array<number | null> }>();
     for (const projection of projections) for (const execution of telemetryExecutions(projection, facts)) {
       const span = execution.span, id = effectiveAgentKey(span), mode = span.executionMode ?? 'unknown', key = id;
       if (!matchesExecutionFilters(span, filters) || filters.agentId && filters.agentId !== id || filters.executionMode && filters.executionMode !== span.executionMode) continue;
       if (!groups.has(key)) groups.set(key, { agent: { id, name: span.agentName ?? span.name, role: projection.roles.get(span.agentId ?? '') ?? span.kind,
         ...telemetryDimensions(span),
         provider: span.provider, model: span.model, executionMode: mode, executions: 0, completed: 0, failed: 0, accepted: 0, acceptanceKnown: 0,
-        completionRate: null, p95DurationMs: null, totalTokens: null, estimatedCostUsd: null, knownUsageExecutions: 0 }, durations: [], tokens: [], costs: [] });
+        completionRate: null, p95DurationMs: null, totalTokens: null, estimatedCostUsd: null, knownUsageExecutions: 0 }, tokens: [], costs: [] });
       const group = groups.get(key)!, agent = group.agent; agent.executions++;
       for (const dimension of TELEMETRY_DIMENSION_KEYS) if (agent[dimension] !== span[dimension]) agent[dimension] = null;
       if (span.status === 'completed') agent.completed++; if (span.status === 'failed') agent.failed++;
-      if (span.status === 'completed') group.durations.push(span.durationMs);
+      if (span.status === 'completed' && span.durationMs !== null) durations.push({ population: agent.id, milliseconds: span.durationMs });
       group.tokens.push(span.totalTokens); group.costs.push(span.estimatedCostUsd); if (execution.usageKnown) agent.knownUsageExecutions++;
       if (execution.acceptance !== null) { agent.acceptanceKnown++; if (execution.acceptance) agent.accepted++; }
     }
-    return [...groups.values()].map(({ agent, durations, tokens, costs }) => ({ ...agent,
-      completionRate: agent.completed + agent.failed ? agent.completed / (agent.completed + agent.failed) : null, p95DurationMs: p95(durations),
+    return [...groups.values()].map(({ agent, tokens, costs }) => ({ ...agent,
+      completionRate: agent.completed + agent.failed ? agent.completed / (agent.completed + agent.failed) : null,
       totalTokens: knownSum(tokens), estimatedCostUsd: knownSum(costs) })).sort((a, b) => b.executions - a.executions || a.id.localeCompare(b.id));
   }
 }

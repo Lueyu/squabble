@@ -453,6 +453,7 @@
         "shared/telemetry.interface.ts",
         "server/database/telemetry.schema.ts",
         "server/modules/telemetry/telemetry.module.ts",
+        "server/modules/telemetry/gateway-metrics.ts",
         "shared/telemetry-diagnostics.interface.ts",
         "server/modules/telemetry/telemetry-diagnostics.service.ts"
       ],

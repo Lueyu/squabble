@@ -85,10 +85,6 @@ export function telemetryStatus(value: string): TelemetryStatus {
   if (['uncertain', 'unavailable', 'interrupted', 'blocked', 'needs_revision', 'skipped'].includes(value)) return 'unknown';
   return statuses.includes(value as TelemetryStatus) ? value as TelemetryStatus : 'unknown';
 }
-export function p95(values: Array<number | null>): number | null {
-  const measured = values.filter((value): value is number => value !== null && Number.isFinite(value)).sort((a, b) => a - b);
-  return measured.length ? measured[Math.ceil(measured.length * .95) - 1] : null;
-}
 export function knownSum(values: Array<number | null>): number | null {
   const known = values.filter((value): value is number => value !== null && Number.isFinite(value));
   return known.length ? known.reduce((sum, value) => sum + value, 0) : null;

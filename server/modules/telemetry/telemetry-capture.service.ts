@@ -4,6 +4,7 @@ import { DRIZZLE_DATABASE, type PostgresJsDatabase } from '../../common/platform
 import { telemetrySpans } from '../../database/telemetry.schema';
 import type { TelemetrySpanRecord } from '../../../shared/telemetry.interface';
 import { createLangfuseExporter, stableTelemetryTraceId, type TelemetryExporter } from './telemetry-langfuse';
+import { recordGatewayMetrics } from './gateway-instruments';
 import { telemetryDimensions } from './telemetry-identity.rules';
 
 interface CaptureOptions { maxPending?: number; flushTimeoutMs?: number }
@@ -22,6 +23,9 @@ const identifier = (value: unknown, maximum = 250): string | null => typeof valu
 const measurement = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value)
   && value >= 0 && value <= 2_147_483_647 ? value : null;
 
+const elapsed = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+
 /** Explicit reconstruction makes accidentally forwarded private payload properties unrepresentable. */
 function safeRecord(owner: string, input: TelemetrySpanRecord): TelemetrySpanRecord | null {
   const id = identifier(input.id); const runId = identifier(input.runId); const sourceId = identifier(input.sourceId);
@@ -38,6 +42,11 @@ function safeRecord(owner: string, input: TelemetrySpanRecord): TelemetrySpanRec
     model: identifier(input.model, 120), executionMode: identifier(input.executionMode, 40),
     startedAt: start.toISOString(), completedAt: end?.toISOString() ?? null,
     durationMs: end ? measurement(Math.max(0, end.getTime() - start.getTime())) : null,
+    queueMs: elapsed(input.queueMs), guardMs: elapsed(input.guardMs), assembleMs: elapsed(input.assembleMs),
+    ttftMs: elapsed(input.ttftMs), tpotMs: elapsed(input.tpotMs), totalMs: elapsed(input.totalMs),
+    cachedInputTokens: measurement(input.cachedInputTokens), retryCount: measurement(input.retryCount),
+    promptVersion: typeof input.promptVersion === 'string'
+      && /^[a-z][a-z0-9.-]{0,95}@[0-9]+\.[0-9]+\.[0-9]+#[a-f0-9]{64}$/u.test(input.promptVersion) ? input.promptVersion : null,
     inputTokens: measurement(input.inputTokens), outputTokens: measurement(input.outputTokens), totalTokens: measurement(input.totalTokens),
     estimatedCostUsd: typeof input.estimatedCostUsd === 'number' && Number.isFinite(input.estimatedCostUsd)
       && input.estimatedCostUsd >= 0 ? input.estimatedCostUsd : null,
@@ -109,7 +118,10 @@ export class TelemetryCaptureService implements OnModuleDestroy {
         if (!record.completedAt || this.exported.has(key)) return;
         this.exported.add(key);
         if (this.exported.size > 4096) this.exported.delete(this.exported.values().next().value!);
-        try { await this.exporter?.export(record); }
+        try {
+          recordGatewayMetrics(record);
+          await this.exporter?.export(record);
+        }
         catch { this.recordLoss(owner, 'exportFailures'); this.logger.warn('Telemetry metadata export failed'); }
       });
       this.tail = work.catch(() => { this.logger.warn('Telemetry capture failed'); });

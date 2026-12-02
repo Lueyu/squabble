@@ -96,6 +96,8 @@ flowchart LR
     auth --> telemetry["Owner-scoped Agent run analysis and explicit feedback"]
     telemetry --> diagnosticRead["Read-only diagnostic snapshots; exact run/task identity and source visibility"]
     diagnosticRead --> native
+    telemetry --> gatewayStats["Visible model-stage p50/p95/p99 by provider and model"]
+    gatewayStats --> db
     telemetry --> db
     core --> capture["Metadata-only model/native/tool capture"]
     native --> capture
@@ -210,6 +212,7 @@ flowchart TD
     activity --> observed["Operational metadata; separate from truncated chat projection"]
     processEvidence["Native/Companion preflight, spawn, exit and bounded public task journal"] --> observed
     returned -. "Execution completion differs from acceptance" .-> observed
+    observed --> stageStats["PG ordered-set aggregates over measured stages"]
     observed --> telemetryRead["Owned run/attempt/span queries; source tombstones still apply"]
     today["Research reports: facts and current report"] --> request["Owner, business date and request receipt"]
     dailyWorkspace["Daily workspace"] --> dailyFacts["Current saved ledger facts; read-only, not an archive"]
