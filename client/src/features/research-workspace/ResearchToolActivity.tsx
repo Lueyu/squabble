@@ -16,12 +16,12 @@ interface RunStatus {
 }
 
 /** Reads durable facts; only explicit recovery buttons may resume execution. */
-export function ResearchToolActivity({ session, readOnly = false }: { session: ResearchConversationView; readOnly?: boolean }) {
+export function ResearchToolActivity({ session, readOnly = false, streaming = false }: { session: ResearchConversationView; readOnly?: boolean; streaming?: boolean }) {
   const zh = useTranslation().i18n.language.startsWith('zh'), client = useQueryClient();
   const intents = useRef(new Map<string, string>());
   const runs = useQuery({ queryKey: ['research-runtime', session.id], retry: false,
     queryFn: async () => (await http.get<RunStatus[]>('/api/research-runtime', { params: { sessionId: session.id } })).data,
-    refetchInterval: session.status === 'running' ? 3000 : false });
+    refetchInterval: !streaming && session.status === 'running' ? 3000 : false });
   const approvalRuns = (session.runtimePending ?? []).filter(item => item.state === 'waiting_approval');
   const approvals = useQueries({ queries: approvalRuns.map(({ runId }) => ({
     queryKey: ['tool-actions', session.id, runId], retry: false, queryFn: () => listToolActions(runId),

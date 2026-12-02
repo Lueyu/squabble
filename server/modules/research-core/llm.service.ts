@@ -1,3 +1,6 @@
+import { VisibleTextTiming, consumeCompletionStream } from './model-stream';
+import type { ModelStreamObserver } from './model-step.interface';
+import type { Readable } from 'node:stream';
 /**
  * LlmService — per-user OpenAI-compatible chat-completions client.
  *
@@ -32,6 +35,8 @@ import { captureTelemetry, TelemetryCaptureService } from '../telemetry/telemetr
 import type { TelemetrySpanRecord } from '../../../shared/telemetry.interface';
 
 export interface LlmCallOptions {
+  streamObserver?: ModelStreamObserver;
+  signal?: AbortSignal;
   /** The actual completed dispatch, after a valid non-truncated response. Never selected configuration alone. */
   onExecuted?: (execution: { provider: string; model: string; identityVerified: boolean }) => void;
   route?: ModelRoute;
@@ -106,7 +111,9 @@ interface ChatResponse {
 interface ProviderChatPayload {
   model?: string;
   choices?: Array<{ message?: { content?: string | null }; finish_reason?: string | null }>;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number };
+    cache_read_input_tokens?: number };
 }
 
 @Injectable()
@@ -254,7 +261,7 @@ export class LlmService {
       startedAt: callStartedAt, completedAt: null, durationMs: null, inputTokens: null, outputTokens: null,
       totalTokens: null, estimatedCostUsd: null, errorCode: null, attempt: 1, traceId: null };
     captureTelemetry(this.telemetry, userId, callSpan);
-    const maxRetries = options.retryPolicy === 'none' ? 0 : this.maxRetries;
+    const maxRetries = options.streamObserver ? 0 : options.retryPolicy === 'none' ? 0 : this.maxRetries;
     const timeoutMs = Number.isFinite(options.timeoutMs)
       ? Math.max(1000, Math.min(120_000, Math.trunc(options.timeoutMs))) : this.timeoutMs;
 
@@ -271,8 +278,59 @@ export class LlmService {
           : { max_tokens: reservation.maxOutputTokens };
         const body = { model, messages, ...outputLimit, ...boundedDeepSeekMode(baseUrl, model) };
         let result: ProviderChatPayload;
+        const timing = new VisibleTextTiming();
+        let mixedTokens = false;
+        let streamTiming: import('./model-stream').StreamTiming | undefined;
+        const abort = new AbortController();
+        const abortOuter = () => abort.abort();
+        options.signal?.addEventListener('abort', abortOuter, { once: true });
+        if (options.signal?.aborted) abort.abort();
+        let guardBusy = false;
+        const guardTimer = options.shouldContinue ? setInterval(() => {
+          if (guardBusy) return;
+          guardBusy = true;
+          void options.shouldContinue!().then(ok => { if (!ok) abort.abort(); }, () => abort.abort()).finally(() => { guardBusy = false; });
+        }, 500) : undefined;
         let responseCompletedAt: string;
         try {
+          if (options.streamObserver) {
+            abort.signal.throwIfAborted();
+            const response = await axios.post<Readable>(`${baseUrl}/chat/completions`,
+              { ...body, stream: true, stream_options: { include_usage: true } }, {
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+                timeout: timeoutMs, maxRedirects: 0, proxy: false, responseType: 'stream',
+                httpsAgent: config.source === 'user' ? publicHttpsAgent() : undefined,
+                validateStatus: () => true, signal: abort.signal,
+              });
+            if (response.status < 200 || response.status >= 300) {
+              response.data.destroy(); throw new ProviderHttpError(response.status);
+            }
+            let content = '', finish: string | null = null;
+            result = {};
+            await consumeCompletionStream(response.data, async chunk => {
+              abort.signal.throwIfAborted();
+              if (chunk.model) result.model = chunk.model;
+              if (chunk.usage) {
+                result.usage = chunk.usage;
+                if (chunk.usage.completion_tokens_details?.reasoning_tokens) mixedTokens = true;
+              }
+              for (const choice of chunk.choices ?? []) {
+                if ((choice.index ?? 0) !== 0) continue;
+                if (choice.delta?.reasoning_content || choice.delta?.tool_calls?.length) mixedTokens = true;
+                if (choice.delta?.content) {
+                  content += choice.delta.content;
+                  const visible = await options.streamObserver!.onText?.(choice.delta.content);
+                  timing.visible(typeof visible === 'string' ? visible : '');
+                }
+                if (choice.finish_reason) finish = choice.finish_reason;
+              }
+            }, abort.signal);
+            const flushed = await options.streamObserver.flush?.();
+            timing.visible(typeof flushed === 'string' ? flushed : '');
+            result.choices = [{ message: { content }, finish_reason: finish }];
+            if (!finish) throw new Error('MODEL_STREAM_INCOMPLETE');
+            responseCompletedAt = new Date().toISOString();
+          } else {
           const response = await axios.post<ProviderChatPayload>(
             `${baseUrl}/chat/completions`,
             body,
@@ -281,6 +339,7 @@ export class LlmService {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${config.apiKey}`,
             },
+            signal: abort.signal,
             timeout: timeoutMs,
             maxRedirects: 0,
             proxy: false,
@@ -294,12 +353,18 @@ export class LlmService {
 
           result = response.data;
           responseCompletedAt = new Date().toISOString();
+          }
         } catch (error) {
+          clearInterval(guardTimer);
+          options.signal?.removeEventListener('abort', abortOuter);
+          streamTiming = timing.finish(null, false, attempt);
+          options.streamObserver?.onTiming?.(streamTiming);
+          try { await options.streamObserver?.reset?.(); } catch { /* Preview cleanup cannot change settlement. */ }
           const completedAt = new Date().toISOString();
           const errorCode = error instanceof ProviderHttpError ? `LLM_HTTP_${error.status}`
             : axios.isAxiosError(error) && ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code ?? '')
               ? 'LLM_REQUEST_TIMEOUT' : 'LLM_TRANSPORT_FAILED';
-          captureTelemetry(this.telemetry, userId, { ...span, status: 'failed', completedAt, errorCode });
+          captureTelemetry(this.telemetry, userId, { ...span, ...(options.streamObserver ? streamTiming : {}), status: 'unknown', completedAt, errorCode });
           // Timeouts/errors are ambiguous: keep the full charge, including on retries.
           // If settlement itself fails, the persisted reservation remains charged and execution stops.
           await this.budgets.settle(userId, reservation.id, undefined, true);
@@ -320,6 +385,16 @@ export class LlmService {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
+        clearInterval(guardTimer);
+        options.signal?.removeEventListener('abort', abortOuter);
+        const rawUsage = result.usage;
+        const completeTokenCounts = rawUsage && Number.isSafeInteger(rawUsage.prompt_tokens) && rawUsage.prompt_tokens > 0
+          && Number.isSafeInteger(rawUsage.completion_tokens) && rawUsage.completion_tokens >= 0
+          && Number.isSafeInteger(rawUsage.total_tokens) && rawUsage.total_tokens >= rawUsage.prompt_tokens + rawUsage.completion_tokens;
+        streamTiming = timing.finish(rawUsage?.completion_tokens ?? null, Boolean(completeTokenCounts) && !mixedTokens
+          && options.streamObserver?.outputTokenBasis === 'visible_text', attempt);
+        options.streamObserver?.onTiming?.(streamTiming);
+        try { await options.streamObserver?.reset?.(); } catch { /* Preview cleanup cannot change settlement. */ }
         let usage: Awaited<ReturnType<LlmBudgetService['settle']>>;
         try { usage = await this.budgets.settle(userId, reservation.id, result?.usage); }
         catch (error) {
@@ -331,8 +406,10 @@ export class LlmService {
         const choice = result?.choices?.[0];
         const completedAt = new Date().toISOString();
         const known = usage.known === true;
-        const observed: TelemetrySpanRecord = { ...span, completedAt: responseCompletedAt,
+        const observed: TelemetrySpanRecord & Partial<import('./model-stream').StreamTiming> = { ...span,
+          ...(options.streamObserver ? streamTiming : {}), completedAt: responseCompletedAt,
           model: typeof result?.model === 'string' && result.model.trim() ? result.model.trim() : null,
+          cachedInputTokens: known ? result.usage?.prompt_tokens_details?.cached_tokens ?? result.usage?.cache_read_input_tokens ?? null : null,
           inputTokens: known ? usage.inputTokens : null, outputTokens: known ? usage.outputTokens : null,
           totalTokens: known ? usage.chargedTokens : null,
           estimatedCostUsd: known && reservation.estimateRates

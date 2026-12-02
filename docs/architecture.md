@@ -537,3 +537,19 @@ New template node positions are relative to their semantic parent; persisted
 user layouts are not migrated. The five diagrams above retain their ownership
 and execution fences. Acceptance scope is recorded in the
 [UI repair plan](team-organization-redesign/ui-repair-plan.zh-CN.md).
+
+
+## Research text and progress streaming
+
+Research conversations expose an authenticated read-only SSE replay at
+`GET /api/research-conversations/:id/events`. In flows 1 and 2, the model transport
+projects only public response text into `council_stream_events`; sanitized Council
+and background workflow activity uses the same owner/session/revision buffer.
+The client renders escaped, provisional text and consumes saved-state snapshots.
+`Last-Event-ID` resumes reads without model dispatch. The existing question POST,
+durable reservation, response receipt, validation and publication fences retain
+execution authority. Source revocation, deletion and revision changes fence both
+preview writes and replay. Explicit stop aborts model transport; a browser disconnect
+only ends its subscription. Streaming failure without a complete receipt preserves
+unknown provider cost. Flows 3–5 keep their strategy, channel and ledger writers.
+See [streaming contract](wave2-streaming.md) for events, timing and test entrypoints.

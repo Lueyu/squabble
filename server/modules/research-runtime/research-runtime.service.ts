@@ -33,6 +33,7 @@ export interface RuntimeLoopPorts {
 export interface RuntimeExecuteInput {
   owner: string; runId: string; modelRequest: ModelStepRequest; scope: AgentToolScope;
   /** Exact turn/evidence parser. Allows at most one bounded in-budget repair step when steps remain. */
+  streamObserver?: import('../research-core/model-step.interface').ModelStreamObserver;
   validateFinal(text: string, scope: AgentToolScope): Promise<void>;
 }
 export interface RuntimeExecuteResult { status: string; text?: string; code?: string }
@@ -187,13 +188,27 @@ export class ResearchRuntimeService {
         .catch(() => abort.abort());
     }, 20_000);
     timer.unref();
+    let checking = false;
+    const cancelTimer = setInterval(() => {
+      if (checking || abort.signal.aborted) return;
+      checking = true;
+      void this.journal.read(input.owner, input.runId).then(async current => {
+        if (current.cancelRequested || ['cancelled', 'cancelling', 'provider_unknown', 'settled_unknown'].includes(current.state)
+          || !await this.ports.shouldContinue(scope)) abort.abort();
+      }, () => abort.abort()).catch(() => abort.abort())
+        .finally(() => { checking = false; });
+    }, 500);
+    cancelTimer.unref();
     const priorIds = new Set<string>();
     let repairsUsed = 0;
     const maxFinalRepairs = typeof run.policy.maxFinalRepairs === 'number' && Number.isSafeInteger(run.policy.maxFinalRepairs)
       ? Math.min(1, Math.max(0, run.policy.maxFinalRepairs)) : 1;
     try {
       for (let index = 0; index < limits.maxSteps; index += 1) {
+        const guardStart = performance.now();
         if (!await this.guard(scope, 'model')) return { status: (await this.journal.read(input.owner, input.runId)).state };
+        const assemblyStart = performance.now();
+        let guardMs = assemblyStart - guardStart;
         const stepRequest = clone(request);
         stepRequest.messages = compactToolMessageHistory(stepRequest.messages, limits.maxMessageHistoryBytes);
         const forceFinal = limits.maxSteps >= 2 && index === limits.maxSteps - 1
@@ -202,6 +217,7 @@ export class ResearchRuntimeService {
           stepRequest.toolChoice = 'none';
           stepRequest.messages = [...stepRequest.messages, { role: 'user', content: FINAL_CONVERGENCE_PROMPT }];
         }
+        const assembleMs = performance.now() - assemblyStart;
         const existing = (await this.journal.read(input.owner, input.runId)).steps[index];
         if (existing && (existing.model !== request.model || existing.requestHash !== canonicalHash(stepRequest))) {
           throw new Error('RUNTIME_REQUEST_CONFLICT');
@@ -223,11 +239,28 @@ export class ResearchRuntimeService {
           }
           response = await this.journal.response(input.owner, input.runId, step.id) as ModelStepResult;
         } else {
+          const dispatchGuard = performance.now();
           if (!await this.guard(scope, 'model') || abort.signal.aborted) {
             await this.journal.markUnknown(input.owner, input.runId, claim.token, 'STOPPED_BEFORE_MODEL_SEND');
             return { status: 'provider_unknown' };
           }
-          try { response = await this.model.generate(stepRequest, abort.signal); }
+          guardMs += performance.now() - dispatchGuard;
+          const identity = run.identity;
+          const context = typeof identity.cycleId === 'string' && typeof identity.memberId === 'string'
+            ? { stepId: step.id, guardMs, assembleMs, identity: {
+              sessionId: scope.sessionId, revision: scope.revision, cycleId: identity.cycleId, memberId: identity.memberId,
+              taskId: typeof identity.taskId === 'string' ? identity.taskId : undefined,
+              attemptId: typeof identity.attemptId === 'string' ? identity.attemptId : undefined,
+            } } : undefined;
+          try { response = input.streamObserver && this.model.stream
+            ? await this.model.stream(stepRequest, abort.signal, { context,
+              outputTokenBasis: input.streamObserver?.outputTokenBasis,
+              onText: async text => {
+                abort.signal.throwIfAborted();
+                return input.streamObserver?.onText?.(text);
+              }, onTiming: input.streamObserver?.onTiming, flush: input.streamObserver?.flush, reset: input.streamObserver?.reset,
+            })
+            : await this.model.generate(stepRequest, abort.signal, context); }
           catch (error) {
             if (error instanceof ModelStepTransportError && error.kind !== 'transport_unknown') {
               if (step.budgetId) {
@@ -236,6 +269,9 @@ export class ResearchRuntimeService {
               }
               await this.journal.failStep(input.owner, input.runId, step.id, claim.token, error.code);
               return { status: 'failed', code: error.code };
+            }
+            if (input.streamObserver && this.model.stream && step.budgetId) {
+              await this.ports.dispatch.settle(input.owner, step.budgetId, null, true);
             }
             await this.journal.markUnknown(input.owner, input.runId, claim.token, 'MODEL_TRANSPORT_UNKNOWN');
             return { status: 'provider_unknown' };
@@ -392,6 +428,7 @@ export class ResearchRuntimeService {
       return { status: (await this.journal.read(input.owner, input.runId)).state, code: 'RUNTIME_SCOPE_OR_EXECUTION_FAILED' };
     } finally {
       clearInterval(timer);
+      clearInterval(cancelTimer);
       try { await this.journal.release(input.owner, input.runId, claim.token); }
       catch (error) {
         // A replacement lease owns cleanup; do not hide the original execution result.

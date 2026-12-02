@@ -186,6 +186,11 @@ export class SimpleCouncilService implements OnApplicationBootstrap {
     catch { throw new BadRequestException('RESEARCH_SKILL_UNAVAILABLE'); }
   }
 
+  async assertStreamVisible(owner: string, id: string): Promise<void> {
+    parse(z.uuid(), id);
+    await this.council.assertStreamVisible(owner, id);
+  }
+
   async get(owner: string, id: string): Promise<ResearchConversationView> {
     parse(z.uuid(), id);
     const session = await this.council.getSession(owner, id);

@@ -1,3 +1,4 @@
+import { CouncilStreamService } from './council-stream.service';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { ModelMessage } from 'ai';
@@ -476,6 +477,7 @@ export class CouncilToolRuntimeService {
     const runtime = new ResearchRuntimeService(this.journal, this.model, this.invocations, ports);
     let result: Awaited<ReturnType<ResearchRuntimeService['execute']>>;
     try { result = await runtime.execute({ owner, runId: run.id, modelRequest: request, scope,
+      streamObserver: new CouncilStreamService(this.db).observer(owner, row.id, row.revision, member.id, () => verify(undefined, false)),
       validateFinal: async text => {
         await verify(undefined, true);
         const [current] = await this.db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner), eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
@@ -815,6 +817,7 @@ export class CouncilToolRuntimeService {
     try {
       result = await runtime.execute({
         owner, runId: run.id, modelRequest: request, scope,
+      streamObserver: new CouncilStreamService(this.db).observer(owner, row.id, row.revision, member.id, () => verify(undefined, false)),
         validateFinal: async text => {
           await verify(undefined, true);
           const [current] = await this.db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),

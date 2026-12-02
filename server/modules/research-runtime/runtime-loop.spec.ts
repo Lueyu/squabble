@@ -575,3 +575,51 @@ test('large multi-step tool history is compacted deterministically before beginS
   const replayed = await runtime.execute({ ...f, modelRequest: f.request });
   assert.equal(replayed.status, 'accepted');
 }));
+
+
+test('an available streaming port does not opt nonstream callers into streaming', async () => fixture(async f => {
+  let generates = 0, streams = 0;
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async () => { generates++; return result('ordinary final'); },
+    stream: async () => { streams++; return result('unexpected stream'); },
+  }, f.invocations, f.ports);
+  const output = await runtime.execute({ owner: f.owner, runId: f.runId, modelRequest: f.request, scope: f.scope, validateFinal: f.validateFinal });
+  assert.equal(output.status, 'accepted'); assert.equal(generates, 1); assert.equal(streams, 0);
+}));
+
+test('a broken observed stream settles conservatively and durable replay never redispatches it', async () => fixture(async f => {
+  let sends = 0;
+  const settlements: unknown[] = [];
+  f.ports.dispatch.settle = async (_owner, _budgetId, usage, failed) => { settlements.push({ usage, failed }); };
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async () => { throw new Error('nonstream forbidden'); },
+    stream: async (_request, _signal, observer) => {
+      sends++; await observer?.onText?.('public partial'); throw new Error('fixture connection reset');
+    },
+  }, f.invocations, f.ports);
+  const input = { owner: f.owner, runId: f.runId, modelRequest: f.request, scope: f.scope,
+    streamObserver: { onText: async (text: string) => text }, validateFinal: f.validateFinal };
+  assert.equal((await runtime.execute(input)).status, 'provider_unknown');
+  assert.deepEqual(settlements, [{ usage: null, failed: true }]);
+  assert.equal((await runtime.execute(input)).status, 'provider_unknown'); assert.equal(sends, 1);
+}));
+
+test('stopping a stalled observed stream aborts its transport and never retries', async () => fixture(async f => {
+  let sends = 0, observedAbort = false;
+  const settlements: unknown[] = [];
+  f.ports.dispatch.settle = async (_owner, _budgetId, usage, failed) => { settlements.push({ usage, failed }); };
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async () => { throw new Error('nonstream forbidden'); },
+    stream: async (_request, signal) => {
+      sends++;
+      setTimeout(() => { void f.journal.cancel(f.owner, f.runId); }, 10);
+      return new Promise((_resolve, reject) => {
+        signal!.addEventListener('abort', () => { observedAbort = true; reject(new Error('fixture aborted')); }, { once: true });
+      });
+    },
+  }, f.invocations, f.ports);
+  const output = await runtime.execute({ owner: f.owner, runId: f.runId, modelRequest: f.request, scope: f.scope,
+    streamObserver: { onText: async text => text }, validateFinal: f.validateFinal });
+  assert.equal(output.status, 'provider_unknown'); assert.equal(observedAbort, true); assert.equal(sends, 1);
+  assert.deepEqual(settlements, [{ usage: null, failed: true }]);
+}));

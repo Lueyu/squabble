@@ -1,3 +1,4 @@
+import { CouncilStreamService } from './council-stream.service';
 import { councilReportSourceVisible } from '../../database/research-source-visibility';
 import { lockMemoryOwner } from '../research-memory/research-memory.fence';
 import { libraryEvidenceAvailable, libraryEvidenceReferences } from '../../database/data-library-visibility';
@@ -420,6 +421,14 @@ export class CouncilService implements OnModuleInit {
       await tx.insert(researchDeletionRequests).values({ owner, requestKey: value.requestKey, inputHash, result });
       return result;
     });
+  }
+
+  async assertStreamVisible(owner: string, id: string): Promise<void> {
+    const row = await this.requireSession(owner, id);
+    await this.validatePinnedReferences(row);
+    if (row.teamContext || row.checkpoint?.teamContext) {
+      await assertTeamExecutionFence(this.db, owner, row.teamContext ?? row.checkpoint?.teamContext, { allowPublication: true });
+    }
   }
 
   async getSession(userId: string, id: string): Promise<CouncilSession> {
@@ -1612,7 +1621,7 @@ export class CouncilService implements OnModuleInit {
     const prompt = [{ role: 'system' as const, content: systemPrompt },
       { role: 'user' as const, content: JSON.stringify(data) }];
     let actualExecutor: MemberOutput['actualExecutor'];
-    const options = { onExecuted: (execution: { provider: string; model: string; identityVerified: boolean }) => { actualExecutor = { memberId: member.id, connection: member.connectionId ?? 'default', provider: execution.provider, model: execution.model, identity: `${execution.provider}:${execution.model}`, identityVerified: execution.identityVerified, modelVerified: execution.model !== 'unreported' }; }, taskId: row.taskId, purpose: `council:${turn.phase}:${member.id}`,
+    const options = { streamObserver: new CouncilStreamService(this.db).observer(userId, row.id, row.revision, member.id, () => this.assertStreamVisible(userId, row.id)), onExecuted: (execution: { provider: string; model: string; identityVerified: boolean }) => { actualExecutor = { memberId: member.id, connection: member.connectionId ?? 'default', provider: execution.provider, model: execution.model, identity: `${execution.provider}:${execution.model}`, identityVerified: execution.identityVerified, modelVerified: execution.model !== 'unreported' }; }, taskId: row.taskId, purpose: `council:${turn.phase}:${member.id}`,
       maxOutputTokens: turn.phase === 'summary' ? 2400 : 1800,
       telemetryContext: { sessionId: row.id, revision: row.revision,
         cycleId: row.checkpoint!.cycleId, memberId: member.id,
@@ -1732,6 +1741,13 @@ export class CouncilService implements OnModuleInit {
         memberName: safe.memberName, revision: row.revision, content: safe.summary, tokensUsed: 0,
         metadata: { phase: 'progress', cycleId: row.checkpoint!.cycleId, researchEvent: safe, ...(acquisition ? { acquisition } : {}) } });
     });
+    try {
+      await new CouncilStreamService(this.db).append(userId, row.id, row.revision, 'progress', {
+        kind: event.kind, status: event.status, memberId: event.memberId, summary: publicText(event.summary),
+      });
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'STREAM_SCOPE_CHANGED') throw error;
+    }
   }
 
   private skillPrompt(row: SessionRow): string {

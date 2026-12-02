@@ -1,3 +1,4 @@
+import { CouncilStreamService } from './council-stream.service';
 import { assertTeamExecutionFence } from '../../database/team-context';
 import { readTeamSourceContents } from '../../database/team-source-context';
 import { teamWorkInputs, teamWorkClosure, teamVisibleEvidence } from '../../database/team-member-sources';
@@ -441,7 +442,7 @@ export class CouncilWorkflowExecutor {
         throw error;
       }
     } else {
-      const options = { taskId: row.taskId, purpose: `council:${task.key}:${attempt.kind}:${member.id}`, maxOutputTokens: review ? batch.length ? 1000 : 600 : 2400,
+      const options = { streamObserver: review ? undefined : new CouncilStreamService(db).observer(row.owner, row.id, row.revision, member.id, () => this.deps.validateReferences?.(row)), taskId: row.taskId, purpose: `council:${task.key}:${attempt.kind}:${member.id}`, maxOutputTokens: review ? batch.length ? 1000 : 600 : 2400,
         ...(teamContext ? { onResponseReceived: async (response: { content: string; totalTokens: number; usageKnown?: boolean }) => {
           await this.deps.store.markRemote(row, task, attempt.id, { savedResponse: { text: response.content },
             tokens: response.totalTokens, externalUsageUnknown: response.usageKnown === false });

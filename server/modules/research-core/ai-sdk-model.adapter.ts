@@ -3,6 +3,10 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { generateText, jsonSchema, stepCountIs } from 'ai';
 import type { JSONSchema7, ModelMessage, ToolSet } from 'ai';
 import axios from 'axios';
+import { Readable } from 'node:stream';
+import { streamText } from 'ai';
+import { VisibleTextTiming } from './model-stream';
+import type { ModelStreamObserver } from './model-step.interface';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
 import { validateAgentToolDescriptor } from '../../common/agent-contract';
 import { ModelStepTransportError, type ModelStepConnection, type ModelStepRequest, type ModelStepResult } from './model-step.interface';
@@ -91,6 +95,20 @@ export const publicModelFetch: typeof fetch = async (input, init) => {
   return new Response(response.data, { status: response.status, headers: responseHeaders });
 };
 
+/** DNS-pinned incremental transport: never buffer the entire upstream SSE response. */
+export const publicModelStreamFetch: typeof fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('MODEL_HTTPS_REQUIRED');
+  await normalizePublicLlmBaseUrl(url.origin);
+  const response = await axios.request<Readable>({ url: url.toString(), method: init?.method ?? 'POST',
+    data: init?.body, headers: Object.fromEntries(new Headers(init?.headers).entries()),
+    httpsAgent: publicHttpsAgent(), proxy: false, maxRedirects: 0, validateStatus: () => true,
+    responseType: 'stream', maxBodyLength: 512_000, timeout: 60_000, signal: init?.signal ?? undefined });
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(response.headers)) if (typeof value === 'string') headers.set(key, value);
+  return new Response(Readable.toWeb(response.data) as ReadableStream<Uint8Array>, { status: response.status, headers });
+};
+
 /** One logical model step: SDK retries stay 0; only explicit pre-execution gateway HTTP statuses may backoff. */
 @Injectable()
 export class AiSdkModelAdapter {
@@ -154,6 +172,66 @@ export class AiSdkModelAdapter {
     };
   }
 
+  async stream(request: ModelStepRequest, connection: ModelStepConnection, signal?: AbortSignal,
+    observer?: ModelStreamObserver): Promise<ModelStepResult> {
+    const tools: ToolSet = {};
+    for (const raw of request.catalog.descriptors) {
+      const descriptor = validateAgentToolDescriptor(raw);
+      const alias = Object.keys(request.catalog.aliases).find(name => request.catalog.aliases[name] === descriptor.id);
+      if (!alias || !/^[a-zA-Z0-9_-]{1,64}$/u.test(alias) || tools[alias]) throw new Error('MODEL_TOOL_ALIAS_INVALID');
+      tools[alias] = { description: descriptor.description, inputSchema: jsonSchema(descriptor.inputSchema as JSONSchema7) };
+    }
+    const baseURL = this.testFetch ? connection.baseUrl : await normalizePublicLlmBaseUrl(connection.baseUrl);
+    const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey,
+      fetch: this.testFetch ?? publicModelStreamFetch });
+    const timing = new VisibleTextTiming();
+    let mixedTokens = Boolean(request.jsonActionMode || observer?.outputTokenBasis !== 'visible_text'), outputTokens: number | null = null;
+    try {
+      signal?.throwIfAborted();
+      const result = streamText({ model: provider.chatModel(request.model),
+        messages: request.jsonActionMode ? jsonActionMessages(request) : request.messages,
+        allowSystemInMessages: true, tools: request.jsonActionMode || !Object.keys(tools).length ? undefined : tools,
+        ...(request.toolChoice && !request.jsonActionMode && Object.keys(tools).length ? { toolChoice: request.toolChoice } : {}),
+        onError: () => { /* The fullStream error is handled below without logging private provider data. */ },
+        maxRetries: 0, stopWhen: stepCountIs(1), abortSignal: signal,
+        timeout: request.timeoutMs ?? 60_000, maxOutputTokens: request.maxOutputTokens ?? 4096 });
+      for await (const part of result.fullStream) {
+        signal?.throwIfAborted();
+        if (part.type === 'error') throw part.error;
+        if (part.type === 'abort') throw new Error('MODEL_STREAM_ABORTED');
+        if (part.type === 'text-delta') {
+          const visible = observer?.onText ? await observer.onText(part.text) : part.text;
+          timing.visible(typeof visible === 'string' ? visible : '');
+        }
+        if (part.type === 'reasoning-delta' || part.type === 'tool-call') mixedTokens = true;
+      }
+      const flushed = await observer?.flush?.();
+      timing.visible(typeof flushed === 'string' ? flushed : '');
+      const [usage, calls, text, finishReason, response] = await Promise.all([
+        result.usage, result.toolCalls, result.text, result.finishReason, result.response]);
+      outputTokens = Number.isSafeInteger(usage.outputTokens) ? usage.outputTokens : null;
+      const valid = Number.isSafeInteger(usage.inputTokens) && usage.inputTokens > 0
+        && outputTokens !== null && outputTokens >= 0;
+      if (usage.outputTokenDetails?.reasoningTokens) mixedTokens = true;
+      return { text, finishReason, providerRequestId: response.id ?? null, reportedModel: response.modelId,
+        usage: valid ? { inputTokens: usage.inputTokens, outputTokens,
+          cachedInputTokens: usage.inputTokenDetails?.cacheReadTokens ?? null, reasoningTokens: usage.outputTokenDetails?.reasoningTokens ?? null, totalTokens: usage.totalTokens ?? usage.inputTokens + outputTokens } : null,
+        toolCalls: calls.map(call => {
+          if (call.providerExecuted) throw new Error('MODEL_PROVIDER_EXECUTED_TOOL_FORBIDDEN');
+          const args: unknown = call.input;
+          if ('invalid' in call && call.invalid || !args || typeof args !== 'object' || Array.isArray(args)) {
+            return { id: call.toolCallId, toolId: request.catalog.aliases[call.toolName] ?? call.toolName, arguments: {}, invalid: true };
+          }
+          return { id: call.toolCallId, toolId: request.catalog.aliases[call.toolName] ?? call.toolName, arguments: args as Record<string, unknown> };
+        }) };
+    } catch (error) {
+      throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', cause: error });
+    } finally {
+      observer?.onTiming?.(timing.finish(outputTokens, !mixedTokens));
+      try { await observer?.reset?.(); } catch { /* Preview cleanup cannot replace the model receipt. */ }
+    }
+  }
+
   async generate(request: ModelStepRequest, connection: ModelStepConnection, signal?: AbortSignal): Promise<ModelStepResult> {
     const tools: ToolSet = {};
     const names = new Set<string>();
@@ -203,7 +281,7 @@ export class AiSdkModelAdapter {
       && (normalizedUsage.totalTokens === null || normalizedUsage.totalTokens >= normalizedUsage.inputTokens
         + (normalizedUsage.outputTokens ?? 0));
     return {
-      text: result.text, finishReason: result.finishReason, providerRequestId: result.response.id ?? null,
+      text: result.text, finishReason: result.finishReason, providerRequestId: result.response.id ?? null, reportedModel: result.response.modelId,
       usage: validUsage ? normalizedUsage : null,
       toolCalls: result.toolCalls.map(call => {
         if (call.providerExecuted) throw new Error('MODEL_PROVIDER_EXECUTED_TOOL_FORBIDDEN');
