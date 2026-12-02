@@ -348,17 +348,20 @@ test(
         'all pending migrations run once across pooled starters',
       );
       const lockObjId = Number(BigInt(MIGRATION_LOCK_KEY) & 0xffffffffn);
+      const lockClassId = Number(BigInt(MIGRATION_LOCK_KEY) >> 32n);
       const locks = await pooled<{ held: number }[]>`
         SELECT count(*)::int AS held
         FROM pg_locks
         WHERE locktype = 'advisory'
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
           AND objsubid = 1
+          AND classid = ${lockClassId}::oid
           AND objid = ${lockObjId}::oid
       `;
       assert.equal(
         locks[0].held,
         0,
-        'advisory lock count on objid must be 0 once pooled runs return',
+        'the startup lock in this database must be released once all starters return',
       );
       assert.equal(
         notices.some((msg) => msg.includes("you don't own a lock")),
