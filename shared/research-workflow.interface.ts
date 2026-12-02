@@ -9,6 +9,7 @@ export type ResearchTaskState = 'queued' | 'running' | 'submitted' | 'accepted' 
 export interface ResearchSkillPin { id: string; version: string; hash: string; context: string }
 export interface ResearchWorkflowConfig {
   goal: ResearchGoal; peers: string[]; parallelism: 1 | 2; recallEnabled: boolean;
+  toolMode?: 'auto' | 'prefetch';
   memory?: ResearchMemoryRecall; reset?: boolean;
 }
 export interface ResearchDelivery {

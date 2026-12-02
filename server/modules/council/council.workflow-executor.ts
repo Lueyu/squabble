@@ -29,6 +29,8 @@ import { taskMemoryQuery } from '../research-memory/research-memory.ranking';
 import type { MemoryContextInventory } from '../../../shared/research-memory.interface';
 import { threadPromptContext, isPortfolioThread, hasThreadContext } from './council.thread';
 import { assertCouncilRosterMember, readCouncilRosterMemory } from './council.roster';
+import { CouncilToolRuntimeService, ResearchRuntimeSuspended } from './council-tool-runtime.service';
+import { parseSavedTeamResponse } from './council.team';
 
 type Session = typeof councilSessions.$inferSelect;
 export interface WorkflowOutput { delivery?: ResearchDelivery; review?: { accepted: boolean; feedback: string };
@@ -38,6 +40,7 @@ export interface WorkflowExecutorDependencies {
   db: PostgresJsDatabase; llm: LlmService; localAgents?: LocalAgentsService; a2aAgents?: A2aAgentsService; memory?: ResearchMemoryService;
   store: CouncilWorkflowStore;
   tools?: ResearchToolsService;
+  toolRuntime?: CouncilToolRuntimeService;
   validateReferences?(row: Session): Promise<void>;
   activity(row: Session, event: ResearchEvent, acquisition?: ResearchAcquisition): Promise<void>;
 }
@@ -130,7 +133,9 @@ export class CouncilWorkflowExecutor {
       return result;
     };
     const toolResults: Array<{ name: string; result: ResearchToolResult }> = [];
-    if (attempt.kind === 'work' && this.deps.tools && !isPortfolioThread(row)) {
+    const useToolLoop = attempt.kind === 'work' && !isPortfolioThread(row)
+      && Boolean(this.deps.toolRuntime && await this.deps.toolRuntime.eligibleWorkflowTask(row.owner, row, member, task, attempt));
+    if (attempt.kind === 'work' && !useToolLoop && this.deps.tools && !isPortfolioThread(row)) {
       const names = task.key === 'financials' ? ['get_financials'] : task.key === 'business'
         ? [row.checkpoint!.workflow!.peers.length ? 'get_peer_comparison' : 'get_news']
         : task.key === 'valuation' ? ['get_financials', 'get_valuation'] : [];
@@ -171,7 +176,9 @@ export class CouncilWorkflowExecutor {
         : '1–5 thesisCandidates:{claim,supportingEvidence:[{evidenceId}],opposingEvidence:[],assumptions:[],indicators:[],invalidationConditions:[],boundaryOrigin:stated|proposed|unknown,evidenceRelations:[{evidenceId,role:support|refute|qualify}],horizon?:{startAt?,endAt?,reviewAt?}}. Scoped IDs,ISO dates; no invention/endorsement. monitorConditions?:[{conditionIndex,metric:price|sma20|rsi14|volumeRatio,unit:USD|HKD|CNY|points|ratio,operator:lt|lte|gt|gte,threshold,validFrom,validUntil,evidenceIds,rationale}]. Deliberate revision: supersedes?:{thesisId,version,reason}. Unknown conditions=[],boundaryOrigin=unknown.') : '',
       !review && task.key === 'valuation' ? 'Return valuationScenario:{metric:"earnings|revenue|book_value",multiples:{bear:number,base:number,bull:number}}. Justify assumptions; app calculates total equity value. Never invent inputs, per-share targets or upside.' : '',
       compactTeamInput ? '' : 'States/reasons: handoffs + coverage.',
-      member.executionMode === 'local' ? 'You may research with available read-only tools. For new sources also return sources:[{id,title,url,content}]. Cite their unique id aliases in evidenceIds. Each excerpt at most 2000 characters, at most 12 sources. Distinguish agent-provided sources from independently verified facts.' : 'Use only supplied evidence.',
+      member.executionMode === 'local' ? 'You may research with available read-only tools. For new sources also return sources:[{id,title,url,content}]. Cite their unique id aliases in evidenceIds. Each excerpt at most 2000 characters, at most 12 sources. Distinguish agent-provided sources from independently verified facts.'
+        : useToolLoop ? 'Call available read-only research tools when needed to inspect financials, peer comparisons, news, valuation inputs or authorized data library sources before concluding. Never invent figures; record missing or unavailable data in gaps.'
+          : 'Use only supplied evidence.',
       row.language === 'en' ? 'Write in English.' : '用简体中文。',
     ].filter(Boolean).join('\n');
     const input = {
@@ -312,6 +319,7 @@ export class CouncilWorkflowExecutor {
     await activity('running', review ? (row.language === 'en' ? 'Reviewing the submitted research' : '正在验收研究交付')
       : (row.language === 'en' ? 'Researching the assigned task' : '正在完成研究任务'));
     let value: unknown, tokens = 0, taskId: string | undefined, externalUsageUnknown = false;
+    let runtimeFrozenSources: CouncilEvidence[] = [];
     if (member.executionMode === 'a2a') {
       if (!this.deps.a2aAgents || !member.connectionId || !member.a2aFingerprint) throw new Error('A2A_CONNECTION_NOT_FOUND');
       await this.deps.store.markRemote(row, task, attempt.id, { externalAgent: true, externalUsageUnknown: true });
@@ -381,6 +389,57 @@ export class CouncilWorkflowExecutor {
       if (row.checkpoint?.teamContext) await this.deps.store.markRemote(row, task, attempt.id,
         { savedResponse: { data: result.data, text: result.text } });
       if (!value) { try { value = JSON.parse(result.text.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '')); } catch { throw new Error('DELIVERY_INVALID'); } }
+    } else if (useToolLoop && this.deps.toolRuntime) {
+      const runtimeEvidence = [...row.evidenceSnapshot, ...grantedEvidence];
+      try {
+        const runtimeResult = await this.deps.toolRuntime.executeWorkflowTask({
+          owner: row.owner,
+          row,
+          task,
+          attempt,
+          tasks,
+          member,
+          prompt,
+          context: promptContext.input as Record<string, unknown>,
+          evidence: runtimeEvidence,
+          shouldContinue: () => this.active(row),
+          onRunCreated: async (runId) => {
+            await onDispatch();
+            await this.deps.store.markRemote(row, task, attempt.id, { remoteTaskId: runId });
+          },
+          validate: async (text, sourcesFromRuntime) => {
+            const candidate = parseSavedTeamResponse({ text });
+            if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+              throw new Error('DELIVERY_INVALID');
+            }
+            const validIds = new Set([...sourcesFromRuntime, ...scopedMemory, ...grantedEvidence].map(item => item.id));
+            validateDelivery(candidate, validIds, task.skills);
+          },
+          activity: (toolName, toolState) => this.activity(row, {
+            id: randomUUID(), taskId: attempt.id, callId: `${attempt.id}:${toolName}`,
+            sessionId: row.id, memberId: member.id, memberName: member.name,
+            revision: row.revision, turn: task.position, kind: 'tool',
+            status: toolState, sequence: 0, at: new Date().toISOString(),
+            toolName, summary: toolName,
+          }),
+        });
+        value = parseSavedTeamResponse({ text: runtimeResult.text });
+        runtimeFrozenSources = runtimeResult.sources;
+        tokens = runtimeResult.tokens;
+        taskId = runtimeResult.runId;
+        externalUsageUnknown = runtimeResult.usageUnknown;
+      } catch (error) {
+        if (error instanceof ResearchRuntimeSuspended) {
+          await this.deps.toolRuntime.recordWorkflowSuspension(row.owner, row, error);
+          await this.deps.store.markRemote(row, task, attempt.id, {
+            remoteTaskId: error.runId,
+            ...(error.tokens !== undefined ? { tokens: error.tokens } : {}),
+            externalUsageUnknown: error.usageUnknown ?? error.state === 'provider_unknown',
+          });
+          if (error.code === 'TEAM_BUDGET_BLOCKED') throw new Error('TEAM_BUDGET_BLOCKED');
+        }
+        throw error;
+      }
     } else {
       const options = { taskId: row.taskId, purpose: `council:${task.key}:${attempt.kind}:${member.id}`, maxOutputTokens: review ? batch.length ? 1000 : 600 : 2400,
         ...(teamContext ? { onResponseReceived: async (response: { content: string; totalTokens: number; usageKnown?: boolean }) => {
@@ -429,7 +488,7 @@ export class CouncilWorkflowExecutor {
     // Native tool calls may have added server-sourced evidence after dispatch.
     const visibleEvidence = teamContext && task.workKey ? teamVisibleEvidence(teamContext, task.workKey, tasks, current.evidenceSnapshot) : current.evidenceSnapshot;
     const parsed = member.executionMode === 'local' ? nativeWorkflowSources(raw, attempt.id, visibleEvidence, row.language) : { data: raw, sources: [] };
-    const evidenceIds = new Set([...visibleEvidence, ...scopedMemory, ...grantedEvidence, ...parsed.sources].map(e => e.id));
+    const evidenceIds = new Set([...visibleEvidence, ...runtimeFrozenSources, ...scopedMemory, ...grantedEvidence, ...parsed.sources].map(e => e.id));
     const delivery = validateDelivery(parsed.data, evidenceIds, task.skills);
     if (teamContext && task.key === 'summary') {
       const { executionPlan, executionPlanError } = readModelExecutionPlan(parsed.data.executionPlan, evidenceIds);

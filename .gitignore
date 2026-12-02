@@ -123,6 +123,7 @@ docs/*
 !docs/*.md
 !docs/ai-reports/
 !docs/adr/
+!docs/benchmarks/
 
 # Playwright MCP 会话产物
 .playwright-mcp/

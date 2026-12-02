@@ -35,10 +35,22 @@ import { CouncilMemberAttemptsService } from './council-member-attempts.service'
 import { councilMemberAttempts, councilRecoveryRequests } from '../../database/simple-council.schema';
 import { frozenPublicBrowserStartUrls } from './council-browser-scope';
 import { assertCouncilRosterMember, councilRosterToolIds } from './council.roster';
+import { assertTeamExecutionFence, assertTeamExecutionInTransaction, lockTeamOwner } from '../../database/team-context';
+import { teamVisibleEvidence } from '../../database/team-member-sources';
+import { teamCommissions } from '../../database/teams.schema';
+import type { ResearchTask, ResearchTaskAttempt } from '../../../shared/research-workflow.interface';
 
 type Session = typeof councilSessions.$inferSelect & { memberAttempt?: MemberAttempt };
 export class ResearchRuntimeSuspended extends Error {
-  constructor(readonly runId: string, readonly state: string) { super(`RESEARCH_RUNTIME_${state.toUpperCase()}`); }
+  constructor(
+    readonly runId: string,
+    readonly state: string,
+    readonly code?: string,
+    readonly tokens?: number,
+    readonly usageUnknown?: boolean,
+  ) {
+    super(`RESEARCH_RUNTIME_${state.toUpperCase()}`);
+  }
 }
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -83,10 +95,30 @@ export class CouncilToolRuntimeService {
 
   async eligible(owner: string, row: Session, member: CouncilMember): Promise<boolean> {
     if (member.executionMode === 'local' || member.executionMode === 'a2a' || row.checkpoint?.toolRuntimeVersion !== 1 || row.checkpoint.workflow) return false;
-    const identity = this.identity(owner, row, member), hash = canonicalHash(identity);
+    const identity = this.identity(owner, row, member);
+    return this.resolveExecutionRoute(owner, identity, member, false);
+  }
+
+  async eligibleWorkflowTask(owner: string, row: Session, member: CouncilMember,
+    task: ResearchTask, attempt: ResearchTaskAttempt): Promise<boolean> {
+    if (member.executionMode === 'local' || member.executionMode === 'a2a'
+      || !row.checkpoint?.workflow || row.checkpoint.workflow.toolMode === 'prefetch' || attempt.kind !== 'work') {
+      return false;
+    }
+    const identity = this.workflowIdentity(owner, row, member, task, attempt);
+    return this.resolveExecutionRoute(owner, identity, member, true);
+  }
+
+  private async resolveExecutionRoute(owner: string, identity: RuntimeIdentity, member: CouncilMember, allowMissingConnection: boolean): Promise<boolean> {
+    const hash = canonicalHash(identity);
     const retained = await this.db.execute(sql`select route from agent_runtime_execution_routes where owner=${owner} and identity_hash=${hash}`);
     if (retained.length) return retained[0].route !== 'legacy';
-    const enabled = await this.capabilities.enabled(owner, member.connectionId, member.model);
+    let enabled = false;
+    try {
+      enabled = await this.capabilities.enabled(owner, member.connectionId, member.model);
+    } catch (error) {
+      if (!allowMissingConnection || !(error instanceof Error) || error.message !== 'MODEL_CONNECTION_UNAVAILABLE') throw error;
+    }
     const config = enabled ? await this.model.resolve(owner, member.connectionId, member.model) : null;
     const route = enabled ? 'controlled' : 'legacy';
     await this.db.execute(sql`insert into agent_runtime_execution_routes(owner,identity_hash,identity,route,model_config)
@@ -102,11 +134,33 @@ export class CouncilToolRuntimeService {
       memberId: member.id, turn: row.checkpoint.nextTurn, executionAttempt: row.memberAttempt?.attempt ?? 1 };
   }
 
+  private workflowIdentity(owner: string, row: Session, member: CouncilMember,
+    task: ResearchTask, attempt: ResearchTaskAttempt): RuntimeIdentity {
+    if (!row.checkpoint) throw new Error('RUNTIME_CHECKPOINT_REQUIRED');
+    const savedIndex = task.attempts.findIndex(item => item.id === attempt.id);
+    const executionAttempt = savedIndex >= 0 ? savedIndex + 1 : task.attempts.length + 1;
+    return {
+      owner,
+      sessionId: row.id,
+      cycleId: task.cycleId,
+      revision: row.revision,
+      memberId: member.id,
+      turn: task.position,
+      executionAttempt,
+      taskId: task.id,
+      attemptId: attempt.id,
+      workKey: task.workKey ?? task.key,
+    };
+  }
+
   async pending(owner: string, runId: string): Promise<CouncilRuntimePending> {
     await this.journal.recover(owner, runId);
     const run = await this.journal.read(owner, runId), last = run.steps.at(-1);
     return { runId, memberId: String(run.identity.memberId), turn: Number(run.identity.turn),
-      ...(typeof run.policy.memberAttemptId === 'string' ? { attemptId: run.policy.memberAttemptId } : {}),
+      ...(typeof run.identity.taskId === 'string' ? { taskId: run.identity.taskId } : {}),
+      ...(typeof run.identity.workKey === 'string' ? { workKey: run.identity.workKey } : {}),
+      ...(typeof run.policy.memberAttemptId === 'string' ? { attemptId: run.policy.memberAttemptId }
+        : typeof run.identity.attemptId === 'string' ? { attemptId: run.identity.attemptId } : {}),
       state: run.state, expectedCursor: run.cursor, ...(last ? { stepId: last.id } : {}) };
   }
 
@@ -439,11 +493,23 @@ export class CouncilToolRuntimeService {
       } }); } catch {
       throw new ResearchRuntimeSuspended(run.id, (await this.journal.read(owner, run.id)).state);
     }
-    if (result.status !== 'accepted' || !result.text) throw new ResearchRuntimeSuspended(run.id, result.status);
-    const finished = await this.journal.read(owner, run.id);
+    if (result.status !== 'accepted' || !result.text) {
+      const usage = await this.collectRunUsage(owner, run.id);
+      throw new ResearchRuntimeSuspended(run.id, result.status, result.code, usage.tokens, usage.usageUnknown);
+    }
+    const { tokens, usageUnknown } = await this.collectRunUsage(owner, run.id);
+    return { text: result.text, sources, runId: run.id, tokens, usageUnknown };
+  }
+
+  private async collectRunUsage(owner: string, runId: string): Promise<{ tokens: number; usageUnknown: boolean }> {
+    const finished = await this.journal.read(owner, runId);
     let tokens = 0, usageUnknown = false;
     for (const step of finished.steps) {
-      const response = await this.journal.response(owner, run.id, step.id) as {
+      if (!step.responseEnc) {
+        if (step.state !== 'failed') usageUnknown = true;
+        continue;
+      }
+      const response = await this.journal.response(owner, runId, step.id) as {
         usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | null;
       };
       const usage = response.usage;
@@ -452,6 +518,333 @@ export class CouncilToolRuntimeService {
         || !Number.isSafeInteger(usage.totalTokens) || usage.totalTokens === null || usage.totalTokens < usage.inputTokens + usage.outputTokens) usageUnknown = true;
       else tokens += usage.totalTokens;
     }
+    return { tokens, usageUnknown };
+  }
+
+  async recordWorkflowSuspension(owner: string, row: Session, error: ResearchRuntimeSuspended): Promise<void> {
+    if (['failed', 'cancelled', 'accepted', 'settled_unknown'].includes(error.state)) return;
+    const pending = await this.pending(owner, error.runId);
+    await this.db.transaction(async tx => {
+      const [current] = await tx.select().from(councilSessions).where(and(isNull(councilSessions.deletedAt),
+        eq(councilSessions.owner, owner), eq(councilSessions.id, row.id))).for('update');
+      if (!current?.checkpoint || current.revision !== row.revision || current.checkpoint.cycleId !== row.checkpoint?.cycleId) return;
+      const runtimePending = [...(current.checkpoint.runtimePending ?? []).filter(item => item.runId !== pending.runId), pending];
+      await tx.update(councilSessions).set({ checkpoint: { ...current.checkpoint, runtimePending }, updatedAt: new Date() })
+        .where(eq(councilSessions.id, row.id));
+    });
+  }
+
+  async executeWorkflowTask(input: {
+    owner: string; row: Session; task: ResearchTask; attempt: ResearchTaskAttempt; tasks: ResearchTask[];
+    member: CouncilMember; prompt: ModelMessage[]; context: Record<string, unknown>; evidence: CouncilEvidence[];
+    shouldContinue(): Promise<boolean>; onRunCreated?(runId: string): Promise<void>;
+    validate(text: string, evidence: CouncilEvidence[]): Promise<void>;
+    activity(name: string, state: 'running' | 'succeeded' | 'failed'): Promise<void>;
+  }): Promise<{ text: string; sources: CouncilEvidence[]; runId: string; tokens: number; usageUnknown: boolean }> {
+    const { owner, row, task, attempt, member } = input;
+    if (!row.checkpoint?.workflow || attempt.kind !== 'work') throw new Error('RUNTIME_WORKFLOW_TASK_REQUIRED');
+    const teamContext = row.checkpoint.teamContext;
+    const workKey = task.workKey ?? undefined;
+    const identity = this.workflowIdentity(owner, row, member, task, attempt);
+    const toolScope: ResearchToolScope = {
+      sessionId: row.id, revision: row.revision, memberId: member.id, memberName: member.name,
+      managedRuntime: true, turn: task.position, ticker: row.ticker, language: row.language,
+      webResearch: Boolean(row.profileSnapshot.council?.webResearch), expiresAt: Date.now() + 30 * 60_000,
+      attemptId: attempt.id, ...(teamContext ? { teamId: teamContext.teamId } : {}),
+    };
+    let retained = await this.journal.find(identity);
+    let request: ModelStepRequest;
+    let dataClasses: AgentDataClass[] = [
+      'public',
+      ...(input.evidence.some(item => item.sourceName === 'Frozen owner context') ? ['portfolio' as const] : []),
+      ...(input.evidence.some(item => item.libraryReferences?.length || item.agentMemory
+        || item.sourceReferences?.length || item.sourceName === 'Explicit team source version') ? ['private_material' as const] : []),
+    ];
+    let sourceVersions: AgentToolScope['sourceVersions'] = [];
+    for (const ref of libraryEvidenceReferences(input.evidence)) {
+      const [version] = await this.db.select().from(dataLibraryVersions).where(and(eq(dataLibraryVersions.owner, owner),
+        eq(dataLibraryVersions.id, ref.versionId), eq(dataLibraryVersions.sourceId, ref.sourceId)));
+      if (!version) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      sourceVersions.push({ sourceId: ref.sourceId, sourceVersionId: ref.versionId, contentHash: version.contentHash });
+    }
+    if (retained) {
+      if (!retained.initialRequest) throw new Error('RUNTIME_INITIAL_REQUEST_UNAVAILABLE');
+      request = retained.initialRequest as ModelStepRequest;
+      sourceVersions = retained.policy.sourceVersions as AgentToolScope['sourceVersions'];
+      dataClasses = retained.policy.dataClasses as AgentDataClass[];
+    } else {
+      const choices = await this.db.execute(sql`select model_config from agent_runtime_execution_routes
+        where owner=${owner} and identity_hash=${canonicalHash(identity)} and route <> 'legacy'`);
+      const config = choices[0]?.model_config as Awaited<ReturnType<ModelStepService['resolve']>> | undefined;
+      if (!config) throw new Error('RUNTIME_EXECUTION_ROUTE_REQUIRED');
+      const budget = await this.budgets.getSettings(owner);
+      const bundle = await this.tools.bundle(owner, toolScope), external = await this.connections.freezeCatalog(owner);
+      const builtin: AgentToolDescriptor[] = bundle.descriptors
+        .filter(tool => (tool.effect ?? 'read') !== 'external_write')
+        .map(tool => ({
+          id: `builtin:${tool.name}`, connectionId: null, catalogVersionId: 'builtin-research-v1',
+          schemaHash: canonicalHash(tool.inputSchema), name: tool.name, description: tool.description,
+          inputSchema: tool.inputSchema, effect: tool.effect ?? 'read',
+          dataClasses: tool.name.includes('library') || tool.name.includes('browser') ? ['private_material'] : ['public'],
+          timeoutMs: tool.timeoutMs ?? 60_000, maxOutputBytes: tool.maxOutputBytes ?? 24_000,
+          supportsCancellation: ['browser_research', 'read_browser_source', 'run_statistics', 'run_backtest'].includes(tool.name),
+          supportsStatusLookup: false, remoteIdempotency: 'unsupported',
+        }));
+      const granted = external.descriptors.filter(tool =>
+        tool.effect !== 'external_write' && dataClasses.every(kind => tool.dataClasses.includes(kind)));
+      const canonicalToolId = (id: string): string => id.startsWith('builtin:') ? id.slice(8) : id;
+      const candidates = [...builtin, ...granted];
+      const rosterPermitted = new Set(await this.db.transaction(tx =>
+        councilRosterToolIds(tx, row, member, candidates.map(tool => tool.connectionId === null ? tool.name : tool.id), workKey)));
+      const teamMember = teamContext?.members.find(item => item.memberId === member.id);
+      const teamAllowed = teamContext ? new Set((teamMember?.allowedToolIds ?? []).map(canonicalToolId)) : null;
+      const selected = candidates.filter(tool => {
+        const rawId = tool.connectionId === null ? tool.name : tool.id;
+        if (!rosterPermitted.has(rawId)) return false;
+        if (teamAllowed && !teamAllowed.has(canonicalToolId(rawId))) return false;
+        return true;
+      });
+      const catalog = catalogSnapshot(selected, external.connectionRevisions);
+      request = {
+        ...config, owner, connectionRevision: 1,
+        maxOutputTokens: budget.enabled ? Math.min(2400, budget.maxOutputTokens) : 2400,
+        timeoutMs: 120_000, catalog,
+        messages: [
+          ...input.prompt.filter(message => message.role === 'system'),
+          {
+            role: 'user',
+            content: 'Use the complete immutable workflow task context in the protected frozen-input message. Call available read-only research tools when needed to verify financial figures, library sources or valuation inputs, record unverified or missing facts in gaps without inventing numbers, and return only the required deliverable JSON.',
+          },
+        ],
+      };
+      const frozenInput = freezeCouncilInput(input.evidence, input.context);
+      for (const ref of sourceVersions) {
+        const datasets = await this.db.select().from(researchDatasetVersions).where(and(
+          eq(researchDatasetVersions.owner, owner), eq(researchDatasetVersions.sourceVersionId, ref.sourceVersionId)));
+        for (const dataset of datasets) {
+          const saved = await this.db.transaction(tx => readDataset(tx, owner, dataset.id));
+          if (dataset.contentHash !== datasetContentHash(saved.metadata, saved.rows)) throw new Error('RUNTIME_DATASET_CHANGED');
+          frozenInput.datasets.push({ datasetVersionId: dataset.id, contentHash: dataset.contentHash });
+          frozenInput.datasetVersionIds.push(dataset.id);
+          frozenInput.payload.sourcePayloads.push({ datasetVersionId: dataset.id, contentHash: dataset.contentHash,
+            storageRef: dataset.metadata.storageRef, sourceVersionId: ref.sourceVersionId });
+        }
+      }
+      frozenInput.payloadHash = canonicalHash(frozenInput.payload);
+      const run = await this.journal.create({
+        identity, driver: 'controlled', frozenInput, initialRequest: request,
+        policy: {
+          loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false, sdkToolApproval: false,
+          providerExecutedWrites: false, fallback: null, maxSteps: 6, maxTools: 24,
+          workflowTaskId: task.id, workflowAttemptId: attempt.id, workKey: task.workKey ?? task.key,
+          sourceVersions, dataClasses, publicBrowserStartUrls: frozenPublicBrowserStartUrls(input.evidence),
+        },
+      });
+      retained = await this.journal.read(owner, run.id);
+    }
+    const run = retained, frozen = run.frozenInput as RuntimeFrozenInputSnapshot;
+    await input.onRunCreated?.(run.id);
+    toolScope.frozenInstrumentIds = frozen.payload.holdings.map(item => item.instrumentId);
+    toolScope.frozenAccountIds = [...new Set([...frozen.payload.holdings.map(item => item.accountId), ...frozen.payload.cash.map(item => item.accountId)])];
+    const scope: AgentToolScope = {
+      owner, runId: run.id, sessionId: row.id, revision: row.revision, leaseToken: '',
+      allowedInstrumentIds: frozen.payload.holdings.map(item => item.instrumentId),
+      allowedAccountIds: [...new Set([...frozen.payload.holdings.map(item => item.accountId), ...frozen.payload.cash.map(item => item.accountId)])],
+      allowedDataClasses: dataClasses, sourceVersions, permissionRevision: row.revision,
+    };
+    const visibleFromSession = (snapshot: CouncilEvidence[]): CouncilEvidence[] =>
+      teamContext && workKey ? teamVisibleEvidence(teamContext, workKey, input.tasks, snapshot) : snapshot;
+    const currentAuthority = async (original: AgentToolScope): Promise<AgentToolScope> => {
+      const [current] = await this.db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),
+        eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
+      if (!current) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      const own = [...input.evidence, ...visibleFromSession(current.evidenceSnapshot)];
+      const refs = new Map(original.sourceVersions.map(ref => [ref.sourceVersionId, ref]));
+      for (const ref of libraryEvidenceReferences(own)) {
+        const [version] = await this.db.select().from(dataLibraryVersions).where(and(eq(dataLibraryVersions.owner, owner),
+          eq(dataLibraryVersions.id, ref.versionId), eq(dataLibraryVersions.sourceId, ref.sourceId)));
+        if (!version) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+        refs.set(version.id, { sourceId: ref.sourceId, sourceVersionId: version.id, contentHash: version.contentHash });
+      }
+      const policies = await this.db.transaction(tx => assertSourceVersions(tx, owner, [...refs.values()]));
+      return { ...original, sourceVersions: [...refs.values()].sort((a, b) => a.sourceVersionId.localeCompare(b.sourceVersionId)),
+        allowedDataClasses: [...new Set([...dataClasses, ...policies.flatMap(policy => policy.dataClasses)])].sort() };
+    };
+    const sessionCurrent = async (allowPublication = false): Promise<boolean> => {
+      const [current] = await this.db.select({ revision: councilSessions.revision, status: councilSessions.status }).from(councilSessions)
+        .where(and(eq(councilSessions.owner, owner), eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
+      if (current?.revision !== row.revision || current.status !== 'running') return false;
+      if (teamContext) {
+        try { await assertTeamExecutionFence(this.db, owner, teamContext, { allowPublication }); }
+        catch { return false; }
+      }
+      return true;
+    };
+    const verify = async (descriptor?: AgentToolDescriptor, settlement = false): Promise<void> => {
+      await this.db.transaction(async tx => {
+        const [current] = await tx.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),
+          eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
+        if (!current) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+        if (current.checkpoint?.teamContext) {
+          await assertTeamExecutionFence(tx, owner, current.checkpoint.teamContext, { allowPublication: settlement });
+        }
+        const own = visibleFromSession(current.evidenceSnapshot);
+        await assertCouncilRosterMember(tx, current, member, [...input.evidence, ...own],
+          descriptor ? [descriptor.connectionId === null ? descriptor.name : descriptor.id] : [],
+          workKey, settlement ? { receiptId: run.id, workKey } : undefined);
+      });
+      if (!await this.capabilities.enabled(owner, member.connectionId, member.model)) throw new Error('RUNTIME_CAPABILITY_REVOKED');
+      const config = await this.model.resolve(owner, member.connectionId, member.model);
+      if (config.connectionConfigHash !== request.connectionConfigHash) throw new Error('MODEL_CONNECTION_CHANGED');
+      if (!(settlement ? await sessionCurrent(true) : await input.shouldContinue()) || !await this.tools.isCurrent(owner, toolScope, settlement)) {
+        throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      }
+      if (!await libraryEvidenceAvailable(this.db, owner, input.evidence)) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      const authority = await currentAuthority(scope);
+      if (descriptor?.connectionId && !authority.allowedDataClasses.every(kind => descriptor.dataClasses.includes(kind))) {
+        throw new Error('TOOL_DATA_EGRESS_NOT_AUTHORIZED');
+      }
+      for (const ref of frozen.datasets) {
+        const saved = await this.db.transaction(tx => readDataset(tx, owner, ref.datasetVersionId));
+        if (saved.metadata.contentHash !== ref.contentHash || datasetContentHash(saved.metadata, saved.rows) !== ref.contentHash) {
+          throw new Error('RUNTIME_DATASET_CHANGED');
+        }
+      }
+    };
+    const ports: RuntimeLoopPorts = {
+      dispatch: {
+        reserve: async (tx, dispatchReq) => {
+          if (teamContext) {
+            await lockTeamOwner(tx, owner);
+            await assertTeamExecutionInTransaction(tx, owner, teamContext);
+            const [commission] = await tx.select().from(teamCommissions).where(and(
+              eq(teamCommissions.ownerId, owner), eq(teamCommissions.id, teamContext.commissionId))).for('update');
+            if (!commission) throw new ConflictException('TEAM_REFERENCE_NOT_FOUND');
+            const callsUsed = await tx.execute(sql`SELECT count(*)::int AS used FROM llm_budget_usage
+              WHERE owner=${owner} AND task_id=${commission.rootBudgetTaskId} AND dispatch_key IS DISTINCT FROM ${dispatchReq.dispatchKey}`);
+            if (Number(callsUsed[0]?.used ?? 0) >= commission.budgetLimit.callLimit) {
+              throw new ConflictException('TEAM_BUDGET_BLOCKED');
+            }
+            if (commission.budgetLimit.ceiling.amount !== null) {
+              const frozenRates = commission.inputSnapshot.costRates as { inputUsdPerMillion: string; outputUsdPerMillion: string } | null;
+              if (!frozenRates) throw new ConflictException('TEAM_BUDGET_BLOCKED');
+              const costs = await tx.execute(sql`SELECT s.input_usd_per_million IS NULL OR s.output_usd_per_million IS NULL AS unknown,
+                s.input_usd_per_million IS DISTINCT FROM ${frozenRates.inputUsdPerMillion}::numeric OR s.output_usd_per_million IS DISTINCT FROM ${frozenRates.outputUsdPerMillion}::numeric AS rates_changed,
+                coalesce((SELECT sum((u.input_tokens*s.input_usd_per_million+
+                  CASE WHEN u.status IN ('reserved','failed_unknown') THEN u.max_output_tokens ELSE u.output_tokens END*s.output_usd_per_million)/1000000)
+                  FROM llm_budget_usage u WHERE u.owner=s.owner AND u.task_id=${commission.rootBudgetTaskId}),0) > ${commission.budgetLimit.ceiling.amount}::numeric AS blocked
+                FROM (SELECT ${owner}::uuid AS owner) o LEFT JOIN llm_budget_settings s ON s.owner=o.owner`);
+              if (costs[0]?.unknown !== false || costs[0]?.blocked === true || costs[0]?.rates_changed === true) {
+                throw new ConflictException('TEAM_BUDGET_BLOCKED');
+              }
+            }
+          }
+          const [current] = await tx.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),
+            eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
+          if (!current) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+          const own = visibleFromSession(current.evidenceSnapshot);
+          await assertCouncilRosterMember(tx, current, member, [...input.evidence, ...own], [], workKey);
+          return this.dispatch.reserve(tx, dispatchReq);
+        },
+        settle: (who, id, usage, failed) => this.dispatch.settle(who, id, usage, failed),
+      },
+      shouldContinue: () => sessionCurrent(false),
+      assertScope: async (_scope, stage, descriptor) => verify(descriptor, stage === 'accept'),
+      tools: {
+        invoke: async (descriptor, args, _scope, invocationId, signal) => {
+          if (descriptor.effect === 'external_write') throw new Error('WORKFLOW_EXTERNAL_WRITE_FORBIDDEN');
+          await verify(descriptor);
+          await input.activity(descriptor.name, 'running');
+          try {
+            let result: unknown;
+            const authority = await currentAuthority(_scope);
+            if (descriptor.connectionId === null) {
+              const raw = await this.tools.call(owner, { ...toolScope, runtimeScope: authority },
+                { callId: invocationId, name: descriptor.name, arguments: args },
+                { signal, shouldContinue: input.shouldContinue,
+                  telemetryContext: { runId: run.id, sourceId: row.taskId ?? row.id, parentId: invocationId } });
+              if (raw.status === 'cancelled') {
+                const timedOut = Boolean(signal?.aborted && signal.reason instanceof Error && signal.reason.name === 'TimeoutError');
+                throw new Error(timedOut ? 'RUNTIME_TOOL_TIMEOUT' : raw.errorCode ?? 'RESEARCH_CANCELLED');
+              }
+              if ((raw.status === 'failed' || raw.status === 'unavailable') && raw.errorCode
+                && /^(AGENT_ARCHIVED|AGENT_SOURCE_UNAVAILABLE|TOOL_CAPABILITY_(DISABLED|REVOKED|REVISION_CHANGED|DATA_NOT_AUTHORIZED))$/u.test(raw.errorCode)) {
+                throw new Error(raw.errorCode);
+              }
+              result = this.tools.runtimeEnvelope(raw, invocationId);
+            } else {
+              if (!authority.allowedDataClasses.every(kind => descriptor.dataClasses.includes(kind))) {
+                throw new Error('TOOL_DATA_EGRESS_NOT_AUTHORIZED');
+              }
+              const remote = await this.connections.invokeFrozen(owner, descriptor,
+                request.catalog.connectionRevisions[descriptor.connectionId], args,
+                { invocationId, signal, beforeDispatch: () => verify(descriptor) });
+              if (remote.receipt.state !== 'completed') throw new Error('TOOL_PROVIDER_RESULT_UNKNOWN');
+              const accepted = await this.tools.acceptExternalResult(owner, toolScope, descriptor, {
+                status: 'succeeded', data: { output: remote.output, dataAsOf: remote.dataAsOf, providerReceipt: remote.receipt },
+                sources: [{ title: descriptor.name, fetchedAt: remote.observedAt }], asOf: remote.observedAt, truncated: false,
+              });
+              result = { ...this.tools.runtimeEnvelope(accepted, invocationId), usage: remote.usage ?? null };
+            }
+            await input.activity(descriptor.name, 'succeeded');
+            return result;
+          } catch (error) {
+            await input.activity(descriptor.name, 'failed');
+            throw error;
+          }
+        },
+        receipts: {
+          beforeDispatch: async (tx, invocation) => {
+            if (teamContext) await assertTeamExecutionFence(tx, owner, teamContext);
+            await assertCouncilRosterMember(tx, row, member, input.evidence,
+              [invocation.descriptor.connectionId === null ? invocation.descriptor.name : invocation.descriptor.id], workKey);
+            await this.toolBudgets.reserve(owner, run.id, invocation.invocationId,
+              { quantity: 1, unit: 'calls', priceVersion: 'operation-only-v1' }, tx);
+          },
+          received: async (who, invocationId) => this.toolBudgets.settle(who, invocationId, 1),
+          unknown: async (who, invocationId) => this.toolBudgets.markUnknown(who, invocationId),
+        },
+      },
+      approvals: {
+        park: async () => { throw new Error('WORKFLOW_EXTERNAL_WRITE_FORBIDDEN'); },
+      },
+    };
+    let sources: CouncilEvidence[] = [];
+    const runtime = new ResearchRuntimeService(this.journal, this.model, this.invocations, ports);
+    let result: Awaited<ReturnType<ResearchRuntimeService['execute']>>;
+    try {
+      result = await runtime.execute({
+        owner, runId: run.id, modelRequest: request, scope,
+        validateFinal: async text => {
+          await verify(undefined, true);
+          const [current] = await this.db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),
+            eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
+          if (!current) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+          const available = [...input.evidence, ...visibleFromSession(current.evidenceSnapshot)];
+          const unique = [...new Map(available.map(item => [item.id, item])).values()];
+          const last = (await this.journal.read(owner, run.id)).steps.at(-1);
+          if (!last) throw new Error('RUNTIME_RESPONSE_REQUIRED');
+          sources = await this.journal.freezeEvidence(owner, run.id, last.id, unique);
+          if (!await libraryEvidenceAvailable(this.db, owner, sources)) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+          await this.db.transaction(async tx => {
+            if (current.checkpoint?.teamContext) {
+              await assertTeamExecutionFence(tx, owner, current.checkpoint.teamContext, { allowPublication: true });
+            }
+            await assertCouncilRosterMember(tx, current, member, sources, [], workKey, { receiptId: run.id, workKey });
+          });
+          await input.validate(text, sources);
+        },
+      });
+    } catch {
+      const state = (await this.journal.read(owner, run.id)).state;
+      const usage = await this.collectRunUsage(owner, run.id).catch(() => ({ tokens: undefined, usageUnknown: true }));
+      throw new ResearchRuntimeSuspended(run.id, state, undefined, usage.tokens, usage.usageUnknown);
+    }
+    if (result.status !== 'accepted' || !result.text) {
+      const usage = await this.collectRunUsage(owner, run.id);
+      throw new ResearchRuntimeSuspended(run.id, result.status, result.code, usage.tokens, usage.usageUnknown);
+    }
+    const { tokens, usageUnknown } = await this.collectRunUsage(owner, run.id);
     return { text: result.text, sources, runId: run.id, tokens, usageUnknown };
   }
 }

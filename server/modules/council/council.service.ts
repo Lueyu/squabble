@@ -276,7 +276,7 @@ export class CouncilService implements OnModuleInit {
     @Optional() private readonly toolRuntime?: CouncilToolRuntimeService,
     @Optional() private readonly a2aAgents?: A2aAgentsService,
   ) {
-    this.workflow = new CouncilWorkflow(db, { llm, localAgents, a2aAgents, memory, tools: researchTools,
+    this.workflow = new CouncilWorkflow(db, { llm, localAgents, a2aAgents, memory, tools: researchTools, toolRuntime,
       validateReferences: row => this.validatePinnedReferences(row),
       activity: (row, event, acquisition) => this.recordActivity(row.owner, row, event, acquisition) }, {
       get: (owner, id) => this.requireSession(owner, id), members: row => this.members(row.profileSnapshot),

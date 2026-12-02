@@ -14,6 +14,9 @@ export interface RuntimeIdentity {
   memberId: string;
   turn: number;
   executionAttempt: number;
+  taskId?: string;
+  attemptId?: string;
+  workKey?: string;
 }
 
 export interface RuntimeDispatchIdentity {
@@ -167,7 +170,7 @@ export interface RuntimeToolBudgetReservation {
 
 export interface RuntimeRecoveryTarget { runId: string; stepId?: string; expectedCursor: number }
 export interface CouncilRuntimePending extends RuntimeRecoveryTarget {
-  memberId: string; turn: number; attemptId?: string; state: string; resumeRequested?: boolean;
+  memberId: string; turn: number; taskId?: string; workKey?: string; attemptId?: string; state: string; resumeRequested?: boolean;
 }
 export interface CouncilRuntimeRecoveryInput {
   action: 'check_existing' | 'resume_approval' | 'reparse_existing' | 'close_unknown';

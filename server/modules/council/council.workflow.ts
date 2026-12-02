@@ -113,11 +113,13 @@ export class CouncilWorkflow {
             : /^(DELIVERY_|REVIEW_)/.test(code) ? (row.language === 'en'
               ? 'The deliverable did not meet the required structure or citation checks. No result was accepted. Retry explicitly after checking the model.'
               : '交付内容未通过结构或引用校验，未采纳为结论。请检查模型后手动重试。') : safeAnalysisError(error, row.language);
+          const uncertain = code === 'RESEARCH_RUNTIME_PROVIDER_UNKNOWN';
           if (['LOCAL_USAGE_LIMIT', 'LOCAL_RATE_LIMIT', 'LOCAL_LOGIN_REQUIRED', 'LOCAL_DISPATCH_UNCERTAIN',
-            'A2A_DISPATCH_UNKNOWN', 'A2A_TIMEOUT', 'A2A_STATUS_UNKNOWN', 'A2A_INPUT_REQUIRED', 'A2A_AUTH_REQUIRED'].includes(code)
+            'A2A_DISPATCH_UNKNOWN', 'A2A_TIMEOUT', 'A2A_STATUS_UNKNOWN', 'A2A_INPUT_REQUIRED', 'A2A_AUTH_REQUIRED',
+            'RESEARCH_RUNTIME_PROVIDER_UNKNOWN'].includes(code)
             || /HTTP 429/.test(code)) blockedConnections.set(key, reason);
-          if (analysisErrorCode(error) === 'LLM_BUDGET_EXCEEDED') budgetBlocked = reason;
-          await this.store.finish(row, task, attempt, member, { error: reason });
+          if (analysisErrorCode(error) === 'LLM_BUDGET_EXCEEDED' || code === 'TEAM_BUDGET_BLOCKED') budgetBlocked = reason;
+          await this.store.finish(row, task, attempt, member, { error: reason, ...(uncertain ? { uncertain: true } : {}) });
           if (secondary && secondaryAttempt) await this.store.finish(row, secondary, secondaryAttempt, member, { error: reason });
           await this.executor.activity(row, { id: randomUUID(), taskId: attempt.id, sessionId: id, revision,
             turn: task.position, memberId: member.id, memberName: member.name, kind: 'task', status: 'failed',

@@ -109,12 +109,16 @@ export class ResearchToolsService {
   async bundle(owner: string, scope: ResearchToolScope): Promise<ResearchToolBundle> {
     const result: ResearchToolResult = await this.call(owner, scope,
       { callId: 'snapshot', name: 'get_discussion_context', arguments: { limit: 6 } });
-    if (result.status === 'cancelled' || result.status === 'failed') {
+    if (result.status === 'cancelled' || (result.status === 'failed' && result.errorCode !== 'AGENT_SCOPE_DENIED')) {
       return { descriptors: [], snapshot: JSON.stringify(result) };
     }
     const current = await this.currentSession(owner, scope);
-    const member = current?.session.profileSnapshot.council?.members.find(item => item.id === scope.memberId);
-    const allowed = current && member ? new Set(await this.db.transaction(tx => councilRosterToolIds(tx, current.session, member, RESEARCH_TOOLS.map(tool => tool.name), current.workKey ?? undefined))) : new Set<string>();
+    if (!current) return { descriptors: [], snapshot: JSON.stringify(result) };
+    const allToolNames = RESEARCH_TOOLS.map(tool => tool.name);
+    const member = current.session.profileSnapshot.council?.members.find(item => item.id === scope.memberId);
+    const allowed = member
+      ? new Set(await this.db.transaction(tx => councilRosterToolIds(tx, current.session, member, allToolNames, current.workKey ?? undefined)))
+      : new Set(allToolNames);
     return { descriptors: RESEARCH_TOOLS.filter((tool: ResearchToolDefinition) => allowed.has(tool.name) && (tool.kind !== 'web' || scope.webResearch)
       && this.availableDefinition(tool, Boolean(scope.managedRuntime || scope.runtimeScope))
       && (scope.ticker !== 'PORTFOLIO' || PORTFOLIO_TOOLS.has(tool.name))
@@ -273,7 +277,7 @@ export class ResearchToolsService {
     const memberIds: string[] = row.profileSnapshot.council?.members.map((member) => member.id)
       ?? ['researcher', 'challenger', 'manager'];
     if (!memberIds.includes(scope.memberId)) return null;
-    if (row.checkpoint.simple && scope.attemptId) {
+    if (!row.checkpoint.workflow && row.checkpoint.simple && scope.attemptId) {
       const [attempt] = await database.select().from(councilMemberAttempts).where(and(
         eq(councilMemberAttempts.owner, owner), eq(councilMemberAttempts.sessionId, row.id),
         eq(councilMemberAttempts.cycleId, row.checkpoint.cycleId),
@@ -293,7 +297,8 @@ export class ResearchToolsService {
       eq(councilResearchTasks.state, 'running'))).limit(1);
     const [task] = await (lock ? taskQuery.for('update') : taskQuery);
     const attempt = task?.attempts.at(-1);
-    if (!task || !attempt || attempt.state !== 'running' || attempt.revision !== scope.revision) return null;
+    if (!task || !attempt || attempt.state !== 'running' || attempt.revision !== scope.revision
+      || (scope.attemptId && attempt.id !== scope.attemptId)) return null;
     const assigned = attempt.kind === 'review'
       ? row.checkpoint.teamContext ? task.reviewerMemberId : row.profileSnapshot.council?.members.find(member => member.role === 'manager')?.id : task.memberId;
     return assigned === scope.memberId && scope.expiresAt > Date.now()
@@ -317,7 +322,7 @@ export class ResearchToolsService {
   private async assertRosterTool(tx: AgentRosterDatabase, current: ScopedSession, scope: ResearchToolScope, toolId: string, extraEvidence: CouncilEvidence[] = [], settlement = false): Promise<void> {
     const session = current.session, member = session.profileSnapshot.council?.members.find(item => item.id === scope.memberId);
     if (!member?.rosterAgentId && !member?.rosterAgentVersionId) return;
-    const visible = session.checkpoint?.simple?.stage === 'independent'
+    const visible = !session.checkpoint?.workflow && session.checkpoint?.simple?.stage === 'independent'
       ? [...(session.checkpoint.simple.commonEvidence ?? session.evidenceSnapshot), ...(session.checkpoint.simple.privateEvidence?.[scope.memberId] ?? [])]
       : session.evidenceSnapshot;
     if (session.checkpoint?.teamContext && current.workKey && extraEvidence.length) {
@@ -341,7 +346,7 @@ export class ResearchToolsService {
     const member = session.profileSnapshot.council?.members.find(item => item.id === scope.memberId);
     if (!member?.rosterAgentId) return null;
     const work = session.checkpoint?.teamContext ? await this.teamWorkScope(owner, scope, session) : null;
-    const evidence = session.checkpoint?.simple?.stage === 'independent'
+    const evidence = !session.checkpoint?.workflow && session.checkpoint?.simple?.stage === 'independent'
       ? [...(session.checkpoint.simple.commonEvidence ?? session.evidenceSnapshot), ...(session.checkpoint.simple.privateEvidence?.[scope.memberId] ?? [])] : session.evidenceSnapshot;
     return this.db.transaction(async tx => {
       await assertCouncilRosterMember(tx, session, member, evidence, [], work?.workKey);
@@ -404,7 +409,7 @@ export class ResearchToolsService {
       if (!await libraryEvidenceAvailable(tx, owner, [evidence], true)) throw new ScopeEnded();
       assertActive();
       const checkpoint = current.session.checkpoint;
-      const independent = checkpoint?.simple?.stage === 'independent';
+      const independent = !checkpoint?.workflow && checkpoint?.simple?.stage === 'independent';
       await tx.update(councilSessions).set({ ...(independent ? { checkpoint: { ...checkpoint, simple: { ...checkpoint.simple,
         privateEvidence: { ...checkpoint.simple.privateEvidence,
           [scope.memberId]: [...(checkpoint.simple.privateEvidence?.[scope.memberId] ?? []), evidence] } } } }
@@ -903,7 +908,7 @@ export class ResearchToolsService {
   }
 
   private async context(owner: string, scope: ResearchToolScope, session: SessionRow, limit: number, review = false): Promise<ResearchToolResult> {
-    const independent = session.checkpoint?.simple?.stage === 'independent';
+    const independent = !session.checkpoint?.workflow && session.checkpoint?.simple?.stage === 'independent';
     const workScope = session.checkpoint?.teamContext ? await this.teamWorkScope(owner, scope, session) : null;
     const snapshot = workScope ? teamVisibleEvidence(workScope.team, workScope.workKey, workScope.tasks, session.evidenceSnapshot)
       : independent ? [...(session.checkpoint!.simple!.commonEvidence ?? []),

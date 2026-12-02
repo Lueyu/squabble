@@ -94,7 +94,7 @@ export class CouncilWorkflowStore {
     });
   }
   async finish(row: Session, task: ResearchTask, attempt: ResearchTaskAttempt, member: CouncilMember, result: {
-    delivery?: ResearchDelivery; review?: { accepted: boolean; feedback: string }; error?: string;
+    delivery?: ResearchDelivery; review?: { accepted: boolean; feedback: string }; error?: string; uncertain?: boolean;
     tokens?: number; taskId?: string; externalUsageUnknown?: boolean; sources?: CouncilEvidence[];
   }): Promise<boolean> {
     return this.db.transaction(async tx => {
@@ -113,8 +113,8 @@ export class CouncilWorkflowStore {
         try { await assertCouncilRosterMember(tx, session, member, [...session.evidenceSnapshot, ...(result.sources ?? [])], [], task.workKey ?? undefined, { receiptId: attempt.id }); }
         catch { fresh = false; }
       }
-      const unknown = Boolean((row.checkpoint?.teamContext || member.executionMode === 'a2a') && result.error && current.attempts.find(a => a.id === attempt.id)?.dispatched
-        && current.attempts.find(a => a.id === attempt.id)?.tokens === undefined);
+      const unknown = Boolean(result.uncertain || ((row.checkpoint?.teamContext || member.executionMode === 'a2a') && result.error && current.attempts.find(a => a.id === attempt.id)?.dispatched
+        && current.attempts.find(a => a.id === attempt.id)?.tokens === undefined));
       const attempts = current.attempts.map(a => a.id === attempt.id ? { ...a, ...result, externalAgent: member.executionMode === 'local' || member.executionMode === 'a2a',
         state: member.executionMode === 'a2a' && unknown ? 'uncertain' as const : !fresh ? 'cancelled' as const : unknown ? 'uncertain' as const : result.error ? 'failed' as const : 'succeeded' as const,
         ...(unknown ? { externalUsageUnknown: true } : {}), finishedAt: new Date().toISOString() } : a);

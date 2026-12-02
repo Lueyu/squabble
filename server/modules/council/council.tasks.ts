@@ -9,11 +9,12 @@ import { normalizeThesisContent, validateThesisReferences } from '../research-me
 export interface TaskPlan { key: ResearchTaskKind; dependencies: ResearchTaskKind[]; memberId: string; position: number;
   workKey?: string; dependencyWorkKeys?: string[]; reviewerMemberId?: string;
   assignment?: import('../../../shared/team-workspace.interface').TeamWorkItem }
-export function validateWorkflowInput(input: { goal?: unknown; peers?: unknown; parallelism?: unknown; recallEnabled?: unknown }, ticker: string): ResearchWorkflowConfig | undefined {
+export function validateWorkflowInput(input: { goal?: unknown; peers?: unknown; parallelism?: unknown; recallEnabled?: unknown; toolMode?: unknown }, ticker: string): ResearchWorkflowConfig | undefined {
   if (input.goal === undefined) return undefined; // Historical callers retain their serial dialogue.
   if (!['comprehensive', 'financials', 'peers', 'valuation'].includes(String(input.goal))) throw new BadRequestException('Invalid research goal');
   if (input.parallelism !== undefined && input.parallelism !== 1 && input.parallelism !== 2) throw new BadRequestException('Parallelism must be 1 or 2');
   if (input.recallEnabled !== undefined && typeof input.recallEnabled !== 'boolean') throw new BadRequestException('Invalid memory preference');
+  if (input.toolMode !== undefined && input.toolMode !== 'auto' && input.toolMode !== 'prefetch') throw new BadRequestException('Invalid workflow tool mode');
   const raw = input.peers ?? [];
   if (!Array.isArray(raw) || raw.length > 3) throw new BadRequestException('Select at most three peers');
   let peers: string[];
@@ -21,7 +22,9 @@ export function validateWorkflowInput(input: { goal?: unknown; peers?: unknown; 
   catch { throw new BadRequestException('Invalid peer ticker'); }
   if (new Set(peers).size !== peers.length || peers.includes(canonicalResearchTicker(ticker) ?? ticker)) throw new BadRequestException('Peers must be distinct from the subject');
   if (input.goal === 'peers' && !peers.length) throw new BadRequestException('Choose at least one peer');
-  return { goal: input.goal as ResearchGoal, peers, parallelism: input.parallelism === 1 ? 1 : 2, recallEnabled: input.recallEnabled !== false };
+  const toolMode = input.toolMode === 'auto' || input.toolMode === 'prefetch' ? input.toolMode : undefined;
+  return { goal: input.goal as ResearchGoal, peers, parallelism: input.parallelism === 1 ? 1 : 2, recallEnabled: input.recallEnabled !== false,
+    ...(toolMode ? { toolMode } : {}) };
 }
 
 export function planResearchTasks(goal: ResearchGoal, members: CouncilMember[]): TaskPlan[] {

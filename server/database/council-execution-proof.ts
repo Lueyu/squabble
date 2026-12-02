@@ -34,14 +34,16 @@ export async function hasCouncilDispatchProof(tx: AgentRosterDatabase, row: Sess
       eq(councilResearchTasks.sessionId, row.id), eq(councilResearchTasks.cycleId, checkpoint.cycleId), eq(councilResearchTasks.revision, row.revision),
       options.workKey ? eq(councilResearchTasks.workKey, options.workKey) : undefined));
     if (tasks.some(task => task.attempts.some(attempt => attempt.dispatched && attempt.revision === row.revision
-      && (!options.receiptId || attempt.id === options.receiptId)
+      && (!options.receiptId || attempt.id === options.receiptId || attempt.remoteTaskId === options.receiptId)
       && (attempt.kind === 'review' ? task.reviewerMemberId : task.memberId) === memberId))) return true;
   }
   const runs = await tx.select({ id: agentRuntimeRuns.id }).from(agentRuntimeRuns).where(and(eq(agentRuntimeRuns.owner, row.owner),
     eq(agentRuntimeRuns.cancelRequested, false), sql`${agentRuntimeRuns.identity}->>'sessionId'=${row.id}`,
     sql`${agentRuntimeRuns.identity}->>'cycleId'=${checkpoint.cycleId}`, sql`${agentRuntimeRuns.identity}->>'memberId'=${memberId}`,
     sql`${agentRuntimeRuns.identity}->>'revision'=${String(row.revision)}`,
-    options.publication ? undefined : sql`${agentRuntimeRuns.identity}->>'turn'=${String(checkpoint.nextTurn)}`,
+    options.publication ? undefined : checkpoint.workflow
+      ? (options.workKey ? sql`${agentRuntimeRuns.identity}->>'workKey'=${options.workKey}` : undefined)
+      : sql`${agentRuntimeRuns.identity}->>'turn'=${String(checkpoint.nextTurn)}`,
     options.receiptId && /^[\da-f-]{36}$/iu.test(options.receiptId) ? eq(agentRuntimeRuns.id, options.receiptId) : undefined));
   for (const run of runs) {
     const [response] = await tx.select({ id: agentRuntimeSteps.id }).from(agentRuntimeSteps).where(and(eq(agentRuntimeSteps.owner, row.owner),

@@ -92,6 +92,7 @@ export interface CreateCouncilSession {
   peers?: string[];
   parallelism?: 1 | 2;
   recallEnabled?: boolean;
+  toolMode?: 'auto' | 'prefetch';
   profileId?: string;
   ticker?: string;
   language?: 'zh-CN' | 'en';

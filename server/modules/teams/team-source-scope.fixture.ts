@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { makeTeamFixture } from './team-test.fixture';
 import { TeamCommissionWorker } from './team-commission.worker';
@@ -16,7 +16,7 @@ export async function makeSourceScopeFixture() {
   for (const name of ['X', 'Y', 'Z']) {
     const [source] = await f.db.insert(dataLibrarySources).values({ owner: f.owner, kind: 'text', title: `Fictional ${name}`, format: 'text' }).returning();
     const [version] = await f.db.insert(dataLibraryVersions).values({ owner: f.owner, sourceId: source.id, version: 1,
-      contentHash: `fictional-${name}`, rawContent: `PRIVATE_${name}_CONTENT`, extractedText: `PRIVATE_${name}_CONTENT`,
+      contentHash: createHash('sha256').update(`fictional-${name}`).digest('hex'), rawContent: `PRIVATE_${name}_CONTENT`, extractedText: `PRIVATE_${name}_CONTENT`,
       sections: [], byteLength: 17, extractionState: 'ready', observedAt: new Date('2020-01-01') }).returning();
     const ref = { kind: 'document_version' as const, id: version.id, revision: '1', availability: 'available' as const };
     const detail = await f.service.detail(f.owner, created.id);
