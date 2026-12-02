@@ -601,9 +601,9 @@ export class LlmService {
         errorCode: valid ? null : 'LLM_INVALID_JSON', attempt: repair + 1, traceId: null,
       });
       if (valid) return { data: parsed.data, tokens, ...(known === undefined ? {} : { tokensKnown: known }) };
-      // Strict-decoding failures, unknown usage and legacy untyped callers
-      // never authorize another paid generation.
-      if (!output?.repair || result.supportsJsonSchema !== false || result.usageKnown !== true || repair) throw new ModelResponseError('LLM_INVALID_JSON');
+      // Only explicit field-level failures authorize a repair. Syntax/root failures,
+      // strict-decoding failures, unknown usage and untyped calls keep their receipt without another generation.
+      if (!output?.repair || !parsed.fieldErrorsOnly || result.supportsJsonSchema !== false || result.usageKnown !== true || repair) throw new ModelResponseError('LLM_INVALID_JSON');
       packed = [...packed, { role: 'assistant', content: result.content }, { role: 'user',
         content: `Repair the output once. Keep supported facts unchanged. Field diagnostics: ${parsed.diagnostics.join('; ')}. Return the complete JSON document matching the contract.` }];
     }

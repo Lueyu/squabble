@@ -481,3 +481,42 @@ test('provider completion without usage remains estimated and unknown instead of
     assert.equal(f.calls.length, 1);
   } finally { await f.dispose(); }
 });
+
+
+test('malformed paid team review preserves one charged receipt and cannot repair outside commission authority', async t => {
+  const f = await realCouncilFixture(t, call => call.phase === 'review' ? { text: malformedText } : {});
+  try {
+    const created = await f.create({ roles: 2, paidRevisionLimit: 0, work: ([lead, reviewer]) => [
+      workItem('summary', lead, 'summary', [], reviewer),
+    ] });
+    const detail = await f.drain(created);
+    const task = findTask(detail, 'summary');
+    const review = task.attempts.find(attempt => attempt.kind === 'review');
+    assert.ok(review);
+    assert.equal(count(f.calls, 'summary', 'work'), 1);
+    assert.equal(count(f.calls, 'summary', 'review'), 1, 'A completed invalid review cannot authorize another paid inference');
+    assert.equal(task.state, 'failed');
+    assert.equal(review.state, 'failed');
+    assert.equal(review.savedResponse?.text, malformedText);
+    assert.equal(review.savedResponse?.schemaName, 'research_review');
+    assert.equal(review.savedResponse?.strictJsonSchema, false);
+    assert.deepEqual(Object.keys(review.savedResponse ?? {}).sort(), ['schemaName', 'strictJsonSchema', 'text'],
+      'Private receipts retain only the bounded response and schema diagnostics');
+    assert.equal(review.tokens, 30);
+    assert.equal(review.externalUsageUnknown, false);
+    assert.ok(!review.error?.includes(malformedText), 'Provider content cannot leak into the public failure reason');
+    const charges = await f.db.select().from(llmBudgetUsage);
+    assert.equal(charges.length, 2);
+    assert.ok(charges.every(row => row.status === 'completed' && row.chargedTokens === 30));
+    const check = { requestKey: randomUUID(), expectedCommissionRevision: detail.commissionRevision,
+      action: 'check_existing' as const, workKey: task.workKey!, attemptId: review.id };
+    await f.commissions.control(f.owner, created.teamId, detail.id, 'recover', check);
+    await f.commissions.control(f.owner, created.teamId, detail.id, 'recover', check);
+    const current = await f.drain(created);
+    await assert.rejects(f.commissions.control(f.owner, created.teamId, detail.id, 'recover', {
+      requestKey: randomUUID(), expectedCommissionRevision: current.commissionRevision, action: 'retry_review',
+      workKey: task.workKey!, attemptId: review.id, acknowledgePaidRetry: true, reason: 'No remaining paid retry authority',
+    }), teamErrorIs('TEAM_BUDGET_BLOCKED'));
+    assert.equal(f.calls.length, 2, 'Status replay and exhausted authority cannot dispatch again');
+  } finally { await f.dispose(); }
+});

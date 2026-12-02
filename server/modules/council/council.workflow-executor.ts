@@ -449,9 +449,11 @@ export class CouncilWorkflowExecutor {
         throw error;
       }
     } else {
+      // Team attempts own paid retry authority and their saved response.
+      // An implicit schema repair would bypass that authority and replace the receipt.
       const options = {
-        ...(review ? { structuredOutput: { name: batch.length ? 'research_batch_review' : 'research_review', schema: batch.length ? researchBatchReviewSchema : researchReviewSchema, repair: true, schemaInMessages: true } }
-          : !(teamContext && task.key === 'summary') ? { structuredOutput: { name: deliverySchemaName, schema: deliverySchema, repair: true, schemaInMessages: true } } : {}),
+        ...(review ? { structuredOutput: { name: batch.length ? 'research_batch_review' : 'research_review', schema: batch.length ? researchBatchReviewSchema : researchReviewSchema, repair: !teamContext, schemaInMessages: true } }
+          : !(teamContext && task.key === 'summary') ? { structuredOutput: { name: deliverySchemaName, schema: deliverySchema, repair: !teamContext, schemaInMessages: true } } : {}),
         taskId: row.taskId, purpose: `council:${task.key}:${attempt.kind}:${member.id}`, maxOutputTokens: review ? batch.length ? 1000 : 600 : 2400,
         ...(teamContext ? { onResponseReceived: async (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }) => {
           await this.deps.store.markRemote(row, task, attempt.id, { savedResponse: { text: response.content,

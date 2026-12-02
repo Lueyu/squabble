@@ -3,7 +3,7 @@ import { z } from 'zod';
 export interface StructuredOutput<T = unknown> {
   name: string;
   schema: z.ZodType<T>;
-  /** A repair is a new, charged generation, not a retry of the completed inference. */
+  /** A field-level repair is a new, charged generation; syntax/root failures do not authorize it. */
   repair?: boolean;
   /** The business packer already included this generated contract, including for native/runtime routes. */
   schemaInMessages?: boolean;
@@ -97,13 +97,13 @@ export function structuredResponseFormat(output: StructuredOutput, supportsJsonS
     : { type: 'json_object' };
 }
 
-export function decodeStructured(content: string, output?: StructuredOutput, strictWire = false): { data?: unknown; diagnostics: string[] } {
+export function decodeStructured(content: string, output?: StructuredOutput, strictWire = false): { data?: unknown; diagnostics: string[]; fieldErrorsOnly?: boolean } {
   let data: unknown;
   try {
     // Only a complete fenced document is tolerated; never greedily extract braces from prose.
     const text = content.trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/iu, '$1');
     data = JSON.parse(text);
-  } catch { return { diagnostics: ['$: invalid JSON document'] }; }
+  } catch { return { diagnostics: ['$: invalid JSON document'], fieldErrorsOnly: false }; }
   if (!output) return { data, diagnostics: [] };
   // Remove only optional-null wire sentinels. Required nullable business fields remain null.
   const source = z.toJSONSchema(output.schema, { target: 'draft-7' });
@@ -153,5 +153,6 @@ export function decodeStructured(content: string, output?: StructuredOutput, str
   const parsed = output.schema.safeParse(data);
   if (parsed.success) return { data: parsed.data, diagnostics: [] };
   // Paths and issue codes only: raw values and validation messages can disclose private content.
-  return { diagnostics: parsed.error.issues.slice(0, 12).map(issue => `${issue.path.join('.') || '$'}: ${issue.code}`) };
+  return { diagnostics: parsed.error.issues.slice(0, 12).map(issue => `${issue.path.join('.') || '$'}: ${issue.code}`),
+    fieldErrorsOnly: parsed.error.issues.length > 0 && parsed.error.issues.every(issue => issue.path.length > 0) };
 }
