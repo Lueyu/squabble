@@ -30,7 +30,7 @@ export class VisibleTextTiming {
 const chunkSchema = z.object({
   id: z.string().optional(), model: z.string().optional(),
   choices: z.array(z.object({ index: z.number().optional(), delta: z.object({
-    content: z.string().nullable().optional(), reasoning_content: z.string().nullable().optional(),
+    content: z.string().nullable().optional(), refusal: z.unknown().optional(), reasoning_content: z.string().nullable().optional(),
     tool_calls: z.array(z.unknown()).optional(),
   }).optional(), finish_reason: z.string().nullable().optional() })).optional(),
   usage: z.object({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional(), total_tokens: z.number().optional(),

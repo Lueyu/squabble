@@ -1,4 +1,4 @@
-import { VisibleTextTiming, consumeCompletionStream, gatewayBodyHasInferenceEvidence } from './model-stream';
+import { VisibleTextTiming, consumeCompletionStream } from './model-stream';
 import type { ModelStreamObserver } from './model-step.interface';
 import type { Readable } from 'node:stream';
 /** Per-user completion gateway. Every transport has a reservation; ambiguous outcomes are never resent. */
@@ -8,6 +8,7 @@ import { ModuleRef } from '@nestjs/core';
 import axios from 'axios';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { gatewayCancellation } from './gateway-cancellation';
+import { isUnbilledGatewayRejection } from './gateway-response';
 import { GatewayCircuitOpen, GatewayUnbilledTransportError, isPreConnectFailure, modelGateway, parseRetryAfterMs, retryDelayMs, sleepWithAbort, unbilledGatewayStatuses } from './gateway-resilience';
 import { decodeStructured, structuredResponseFormat, structuredOutputInstruction, type StructuredOutput } from './structured-output';
 
@@ -71,9 +72,15 @@ class ProviderHttpError extends Error {
 }
 
 class ModelResponseError extends Error {
-  constructor(readonly code: 'LLM_OUTPUT_LIMIT' | 'LLM_EMPTY_RESPONSE' | 'LLM_INVALID_JSON') {
+  constructor(readonly code: 'LLM_OUTPUT_LIMIT' | 'LLM_EMPTY_RESPONSE' | 'LLM_INVALID_JSON' | 'LLM_OUTPUT_REJECTED' | 'LLM_FINISH_REASON_UNKNOWN') {
     super(code);
   }
+}
+
+async function checkCompletionAllowed(options: LlmCallOptions): Promise<void> {
+  if (options.signal?.aborted) throw new Error('LLM request cancelled');
+  if (options.shouldContinue && !await options.shouldContinue()) throw new Error('LLM request cancelled');
+  if (options.signal?.aborted) throw new Error('LLM request cancelled');
 }
 
 /** Use an explicit mode for models whose thinking behavior could exhaust a bounded response. */
@@ -117,11 +124,12 @@ interface ChatResponse {
   supportsJsonSchema?: boolean;
   attemptSpanId?: string;
   runId?: string;
+  receiptSaved?: boolean;
 }
 
 interface ProviderChatPayload {
   model?: string;
-  choices?: Array<{ message?: { content?: string | null }; finish_reason?: string | null }>;
+  choices?: Array<{ message?: { content?: string | null; refusal?: unknown }; finish_reason?: string | null }>;
   usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; prompt_cache_hit_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number }; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
 }
 
@@ -376,12 +384,13 @@ export class LlmService {
                   options.signal?.throwIfAborted(); text += Buffer.from(bytes).toString('utf8');
                   if (text.length > 32_000) { response.data.destroy(); throw new Error('MODEL_ERROR_BODY_LIMIT'); }
                 }
-                const evidence = gatewayBodyHasInferenceEvidence(text);
-                const unbilled = !evidence && [400, 401, 403, 404, 405, 413, 422, 429, 502, 503, 504].includes(response.status);
+                let errorBody: unknown;
+                try { errorBody = JSON.parse(text); } catch { errorBody = text; }
+                const unbilled = isUnbilledGatewayRejection(response.status, errorBody);
                 throw new ProviderHttpError(response.status, unbilled, parseRetryAfterMs(response.headers?.['retry-after']));
               }
               acceptedResponse = true;
-              let content = '', finish: string | null = null;
+              let content = '', finish: string | null = null, refusal: unknown;
               result = {};
               try {
                 await consumeCompletionStream(response.data, async chunk => {
@@ -394,6 +403,7 @@ export class LlmService {
                   for (const choice of chunk.choices ?? []) {
                     if ((choice.index ?? 0) !== 0) continue;
                     if (choice.delta?.reasoning_content || choice.delta?.tool_calls?.length) mixedTokens = true;
+                    if (choice.delta?.refusal !== undefined && choice.delta.refusal !== null && choice.delta.refusal !== '') refusal = choice.delta.refusal;
                     if (choice.delta?.content) {
                       content += choice.delta.content;
                       const visible = await options.streamObserver!.onText?.(choice.delta.content);
@@ -404,7 +414,7 @@ export class LlmService {
                 }, options.signal);
                 await options.streamObserver.flush?.();
                 if (!finish) throw new Error('MODEL_STREAM_INCOMPLETE');
-                result.choices = [{ message: { content }, finish_reason: finish }];
+                result.choices = [{ message: { content, refusal }, finish_reason: finish }];
               } finally { response.data.destroy(); }
             } else {
               const response = await axios.post<ProviderChatPayload>(
@@ -424,9 +434,7 @@ export class LlmService {
                 },
               );
               if (response.status < 200 || response.status >= 300) {
-                const data: unknown = response.data;
-                const evidence = gatewayBodyHasInferenceEvidence(typeof data === 'string' ? data : JSON.stringify(data ?? null));
-                const unbilled = !evidence && [400, 401, 403, 404, 405, 413, 422, 429, 502, 503, 504].includes(response.status);
+                const unbilled = isUnbilledGatewayRejection(response.status, response.data);
                 throw new ProviderHttpError(response.status, unbilled, parseRetryAfterMs(response.headers?.['retry-after']));
               }
 
@@ -445,7 +453,10 @@ export class LlmService {
                 ? 'LLM_REQUEST_TIMEOUT' : 'LLM_TRANSPORT_FAILED';
             const unbilled = !transportStarted || error instanceof ProviderHttpError && error.unbilled || !acceptedResponse && isPreConnectFailure(error);
             const retryable = unbilled && (error instanceof ProviderHttpError && unbilledGatewayStatuses.has(error.status) || isPreConnectFailure(error));
-            outcome = retryable || !unbilled ? 'failure' : 'neutral';
+            // 4xx quota/authentication failures belong to a credential, not every
+            // owner using this origin. Capacity and 5xx/network health stay shared.
+            outcome = error instanceof ProviderHttpError ? error.status >= 500 ? 'failure' : 'neutral'
+              : retryable || !unbilled ? 'failure' : 'neutral';
             lease.finish(outcome);
             const measured = { ...(options.streamObserver ? visibleMeasurement(null, false) : {}), ...timing() };
             try { options.streamObserver?.onTiming?.({ ...visibleMeasurement(null, false), queueMs }); } catch { /* Timing is observational. */ }
@@ -490,12 +501,37 @@ export class LlmService {
             inputTokens: known ? usage.inputTokens : null, outputTokens: known ? usage.outputTokens : null,
             totalTokens: known ? usage.chargedTokens : null,
             estimatedCostUsd: cost === null ? null : Number(cost) };
+          try {
+            // The inference is already billed. Retain its private receipt even
+            // if cancellation arrived while accounting was awaiting the DB.
+            await options.onResponseReceived?.({ content: typeof choice?.message?.content === 'string' ? choice.message.content : '',
+              totalTokens: usage.chargedTokens, usageKnown: known,
+              ...(options.structuredOutput ? { schemaName: options.structuredOutput.name,
+                strictJsonSchema: capabilities.supportsJsonSchema } : {}) });
+            await checkCompletionAllowed(options);
+          }
+          catch (error) {
+            const cancelled = options.signal?.aborted || error instanceof Error && error.message === 'LLM request cancelled';
+            captureTelemetry(this.telemetry, userId, { ...observed, status: cancelled ? 'cancelled' : 'failed',
+              errorCode: cancelled ? 'LLM_CANCELLED' : 'LLM_RESPONSE_RECEIPT_FAILED' });
+            throw error;
+          }
           // A billed but incomplete response is not a decision. Do not retry or
           // substitute hidden reasoning for final content, and keep its usage.
           if (choice?.finish_reason === 'length') {
             captureTelemetry(this.telemetry, userId, { ...observed, status: 'failed', errorCode: 'LLM_OUTPUT_LIMIT' });
             captureTelemetry(this.telemetry, userId, { ...callSpan, completedAt, status: 'failed', errorCode: 'LLM_OUTPUT_LIMIT' });
             throw new ModelResponseError('LLM_OUTPUT_LIMIT');
+          }
+          const refusal = choice?.message?.refusal;
+          if (refusal !== undefined && refusal !== null && refusal !== ''
+            || ['content_filter', 'safety', 'refusal'].includes(choice?.finish_reason ?? '')) {
+            captureTelemetry(this.telemetry, userId, { ...observed, status: 'failed', errorCode: 'LLM_OUTPUT_REJECTED' });
+            throw new ModelResponseError('LLM_OUTPUT_REJECTED');
+          }
+          if (choice?.finish_reason !== 'stop') {
+            captureTelemetry(this.telemetry, userId, { ...observed, status: 'failed', errorCode: 'LLM_FINISH_REASON_UNKNOWN' });
+            throw new ModelResponseError('LLM_FINISH_REASON_UNKNOWN');
           }
           const content = choice?.message?.content;
           if (typeof content !== 'string' || !content.trim()) {
@@ -519,6 +555,7 @@ export class LlmService {
             model: typeof result.model === 'string' && result.model.trim() ? result.model.trim() : undefined,
             supportsJsonSchema: capabilities.supportsJsonSchema,
             attemptSpanId: span.id, runId,
+            receiptSaved: Boolean(options.onResponseReceived),
           };
         } finally {
           lease.finish(outcome);
@@ -596,16 +633,19 @@ export class LlmService {
     let tokens = 0;
     let known: boolean | undefined;
     for (let repair = 0; repair <= 1; repair++) {
+      const saveReceipt = options.onResponseReceived;
+      const receive: LlmCallOptions['onResponseReceived'] = saveReceipt ? async response => {
+        await saveReceipt({ ...response, totalTokens: tokens + response.totalTokens,
+          ...(output ? { schemaName: output.name, strictJsonSchema: response.strictJsonSchema === true } : {}),
+          ...(known === false || response.usageKnown === false ? { usageKnown: false } : {}) });
+      } : undefined;
       const result = await this.chat(packed, tier, userId, { ...options, taskId,
+        onResponseReceived: receive,
         ...(repair ? { purpose: `${(options.purpose ?? 'analysis').slice(0, 145)}:json-repair` } : {}) });
+      if (!result.receiptSaved) await receive?.(result);
       tokens += result.totalTokens;
       known = known === false || result.usageKnown === false ? false : result.usageKnown;
-      // Preserve cumulative charges when a business journal replaces its saved response with the repair.
-      await options.onResponseReceived?.({ ...result, totalTokens: tokens,
-        ...(output ? { schemaName: output.name, strictJsonSchema: result.supportsJsonSchema === true } : {}),
-        ...(known === undefined ? {} : { usageKnown: known }) });
-      options.signal?.throwIfAborted();
-      if (options.shouldContinue && !await options.shouldContinue()) throw new Error('LLM request cancelled');
+      await checkCompletionAllowed(options);
       const startedAt = new Date().toISOString();
       const started = performance.now();
       const parsed = decodeStructured(result.content, output, result.supportsJsonSchema === true);

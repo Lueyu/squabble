@@ -641,7 +641,7 @@ test('integrated streaming gateway journals tools and all cache usage once acros
   const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
   const adapter = new AiSdkModelAdapter(async () => {
     sends++;
-    if (sends === 1) return new Response('busy', { status: 503 });
+    if (sends === 1) return Response.json({ error: 'busy' }, { status: 503 });
     const toolStep = sends === 2;
     const delta = toolStep ? { tool_calls: [{ index: 0, id: 'streamed-tool', type: 'function', function: { name: 'lookup', arguments: '{"ticker":"US:EXAMPLE"}' } }] }
       : { content: 'accepted-streamed-final' };

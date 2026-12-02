@@ -67,7 +67,7 @@ test('SDK safe retry preserves cache write/read/reasoning usage, tool events, pr
   const gateway = new GatewayResilience(limits); let sends = 0; let measured: StreamTiming;
   const adapter = new AiSdkModelAdapter(async (_url, init) => {
     sends++;
-    if (sends === 1) return new Response('busy', { status: 503 });
+    if (sends === 1) return Response.json({ error: 'busy' }, { status: 503 });
     const body = JSON.parse(String(init?.body));
     assert.deepEqual(body.messages[0].cache_control, { type: 'ephemeral' });
     const tool = { tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{"ticker":"TEST"}' } }] };
@@ -123,7 +123,7 @@ test('strict Zod decoding and cache settlement survive raw SSE with one charged 
     axios.post = (async (_url: unknown, rawBody: unknown) => {
       sends++;
       z.object({ stream: z.literal(true), response_format: z.object({ type: z.literal('json_schema') }) }).parse(rawBody);
-      if (sends === 1) return { status: 503, data: Readable.from(['busy']), headers: { 'retry-after': '0' } };
+      if (sends === 1) return { status: 503, data: Readable.from(['{"error":"busy"}']), headers: { 'retry-after': '0' } };
       return { status: 200, data: Readable.from([frame(chunk({ content: '{"content":"public final"}' }, 'stop')),
         frame({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25,
           prompt_tokens_details: { cached_tokens: 6 }, cache_creation_input_tokens: 4, completion_tokens_details: { reasoning_tokens: 2 } } }), 'data: [DONE]\n\n'].map(value => Buffer.from(value))) };
