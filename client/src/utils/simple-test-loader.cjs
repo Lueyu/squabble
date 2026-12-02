@@ -9,6 +9,8 @@ const { MemoryRouter } = require('react-router-dom');
 module.exports = function fixture({ realQuery = false } = {}) {
   const state = { language: 'en', simpleExperience: true, queries: new Map(), requests: [] };
   const cache = new Map();
+  // Match QueryClientProvider: every hook in this fixture shares one stable client.
+  const queryClient = { invalidateQueries() {}, setQueryData() {}, async cancelQueries() {} };
   const queryResult = ({ queryKey }) => state.queries.get(JSON.stringify(queryKey)) ??
     state.queries.get(queryKey[0]) ?? { data: undefined, isPending: false };
   function load(relative) {
@@ -27,7 +29,7 @@ module.exports = function fixture({ realQuery = false } = {}) {
           return combine ? combine(results) : results;
         },
         useMutation: options => state.mutationFactory ? state.mutationFactory(options) : state.mutation ?? ({ isPending: false, mutateAsync: async () => {}, mutate() {} }),
-        useQueryClient: () => ({ invalidateQueries() {}, setQueryData() {}, async cancelQueries() {} }),
+        useQueryClient: () => queryClient,
       };
       if (id === './http') return { __esModule: true, default: Object.fromEntries(['get', 'post', 'patch', 'put', 'delete'].map(method =>
         [method, async (...args) => { state.requests.push({ method, args }); return { data: state.responses?.get(args[0]) ?? (method === 'get' && args[0].endsWith('/preparation') ? { status: 'none' } : {}) }; }])) };
