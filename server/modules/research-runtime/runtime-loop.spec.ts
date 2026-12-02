@@ -386,9 +386,11 @@ test('model 429 retries in-step, persistent pre-execution 429/401 release budget
     settle: (owner, id, usage, failed) => dispatch.settle(owner, id, usage, failed),
   };
   let attempts = 0;
+  let rejection = () => Response.json({ error: { code: 'rate_limit_exceeded', message: 'Rate limit exceeded' } },
+    { status: 429, headers: { 'retry-after': '0' } });
   const exhaustedAdapter = new AiSdkModelAdapter(async () => {
     attempts += 1;
-    return new Response('rate limit exceeded', { status: 429, headers: { 'retry-after': '0' } });
+    return rejection();
   }, { retryBaseDelayMs: 1 });
   const exhaustedModel = new ModelStepService({
     getLlmConfig: async () => ({
@@ -407,15 +409,26 @@ test('model 429 retries in-step, persistent pre-execution 429/401 release budget
   assert.deepEqual(await runtime.execute({ ...f, modelRequest: f.request }), { status: 'failed', code: 'MODEL_RATE_LIMITED' });
   assert.equal(attempts, 3);
 
-  // Ambiguous socket reset must keep reservation and mark provider_unknown without retrying
   const payload = { holdings: [], cash: [], sourcePayloads: [] };
-  const unknownRun = await f.journal.create({
+  const createRun = () => f.journal.create({
     identity: { owner: f.owner, sessionId: String(f.scope.sessionId), cycleId: randomUUID(), revision: 1, memberId: 'm2', turn: 1, executionAttempt: 1 },
     driver: 'controlled',
     frozenInput: { version: 1, payload, payloadHash: canonicalHash(payload), datasets: [], datasetVersionIds: [] },
     policy: { loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false,
       sdkToolApproval: false, providerExecutedWrites: false, fallback: null, maxSteps: 6, maxTools: 24 },
   });
+  rejection = () => Response.json({ error: { code: 'invalid_api_key', message: 'Authentication failed' } }, { status: 401 });
+  const authRun = await createRun();
+  const priorAttempts = attempts;
+  assert.deepEqual(await runtime.execute({ ...f, runId: authRun.id, scope: { ...f.scope, runId: authRun.id }, modelRequest: f.request }),
+    { status: 'failed', code: 'MODEL_AUTH_FAILED' });
+  assert.equal(attempts - priorAttempts, 1);
+  const after401 = await budget.getUsage(f.owner);
+  assert.equal(after401.dayTokens, 0);
+  assert.equal(after401.reservedTokens, 0);
+
+  // Ambiguous socket reset must keep reservation and mark provider_unknown without retrying
+  const unknownRun = await createRun();
   let socketAttempts = 0;
   const socketModel = new ModelStepService({
     getLlmConfig: async () => ({
@@ -433,6 +446,16 @@ test('model 429 retries in-step, persistent pre-execution 429/401 release budget
   assert.equal(unknownResult.status, 'provider_unknown');
   assert.equal(socketAttempts, 1);
   assert.ok((await budget.getUsage(f.owner)).reservedTokens > 0, 'ambiguous transport keeps full reservation');
+
+  // A status and free-form error text alone cannot prove that inference never started.
+  rejection = () => new Response('rate limit exceeded', { status: 429 });
+  const ambiguousRun = await createRun();
+  const beforeText = await budget.getUsage(f.owner);
+  const beforeTextAttempts = attempts;
+  const ambiguous = await runtime.execute({ ...f, runId: ambiguousRun.id, scope: { ...f.scope, runId: ambiguousRun.id }, modelRequest: f.request });
+  assert.equal(ambiguous.status, 'provider_unknown');
+  assert.equal(attempts - beforeTextAttempts, 1);
+  assert.ok((await budget.getUsage(f.owner)).reservedTokens > beforeText.reservedTokens);
 }));
 
 test('final validation failure heals in one bounded step when model corrects output', async () => fixture(async f => {

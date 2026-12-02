@@ -25,9 +25,8 @@ test('paid transport metadata uses actual model, provider usage and one stable c
   try {
     axios.post = (async () => {
       requests += 1;
-      // Retry only an explicit pre-execution gateway rejection, compatible with the Wave 2 gateway contract.
-      if (requests === 1) return { status: 503 };
-      return { status: 200, data: { model: 'actual-model', usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 }, choices: [{ message: { content: 'private-completion' } }] } };
+      if (requests === 1) return { status: 503, data: { error: { code: 'upstream_unavailable', message: 'Gateway unavailable before dispatch' } } };
+      return { status: 200, data: { model: 'actual-model', usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 }, choices: [{ finish_reason: 'stop', message: { content: 'private-completion' } }] } };
     }) as never;
     const result = await service.chatFast([{ role: 'user', content: 'private-prompt' }], 'owner', { taskId: 'task', route: { mode: 'api' } });
     assert.equal(result.content, 'private-completion');
@@ -52,7 +51,7 @@ test('telemetry failure never retries or rejects a completed model call; missing
     { reserve: async () => ({ id: 'reservation', maxOutputTokens: 100 }), settle: async () => ({ inputTokens: 99, outputTokens: 100, chargedTokens: 199, known: false }) } as never,
     undefined, { recordSpan: (_owner: string, span: TelemetrySpanRecord) => { spans.push(span); throw new Error('telemetry failed'); } } as never);
   try {
-    axios.post = (async () => { requests += 1; return { status: 200, data: { choices: [{ message: { content: '{}' } }] } }; }) as never;
+    axios.post = (async () => { requests += 1; return { status: 200, data: { choices: [{ finish_reason: 'stop', message: { content: '{}' } }] } }; }) as never;
     await service.chatFastJSON([{ role: 'user', content: 'private' }], 'owner', { route: { mode: 'api' }, retryPolicy: 'none' });
     assert.equal(requests, 1);
     assert.equal(spans.find(span => span.kind === 'model' && span.completedAt)?.totalTokens, null);

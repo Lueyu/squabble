@@ -34,7 +34,7 @@ test('LLM calls use each authenticated user configuration', async () => {
       model: String(JSON.parse(String(config.data)).model),
     });
     return {
-      data: { choices: [{ message: { content: 'OK' } }] },
+      data: { choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] },
       status: 200,
       statusText: 'OK',
       headers: {},
@@ -75,7 +75,7 @@ test('disabled budget sends no implicit output cap, but honors an explicit reque
   const bodies: Array<Record<string, unknown>> = [];
   axios.defaults.adapter = async (config) => {
     bodies.push(JSON.parse(String(config.data)) as Record<string, unknown>);
-    return { data: { choices: [{ message: { content: 'OK' } }] },
+    return { data: { choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] },
       status: 200, statusText: 'OK', headers: {}, config };
   };
   try {
@@ -140,7 +140,7 @@ test('each team member routes through its selected connection and keeps the same
   const sent: Array<{ model: string; key: string }> = [];
   axios.defaults.adapter = async config => {
     sent.push({ model: JSON.parse(String(config.data)).model, key: String(config.headers.Authorization) });
-    return { data: { choices: [{ message: { content: 'OK' } }] }, status: 200, statusText: 'OK', headers: {}, config };
+    return { data: { choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] }, status: 200, statusText: 'OK', headers: {}, config };
   };
   try {
     await service.chatFast([{ role: 'user', content: 'Research' }], 'alice',

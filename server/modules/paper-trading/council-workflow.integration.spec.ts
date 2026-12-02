@@ -118,7 +118,7 @@ test('a full Builder scan uses four budgeted council calls, fills once, and reus
       const evidenceIds = data.evidence.slice(0, 2).map(item => item.id);
       calls.push({ role, model: body.model, evidenceIds });
       return { status: 200, statusText: 'OK', headers: {}, config: request, data: {
-        choices: [{ message: { content: JSON.stringify({ decision: 'approve',
+        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ decision: 'approve',
           summary: `${role}: approve this bounded investor-authored price rule.`,
           dissent: ['Financial research remains incomplete; this is a price-rule simulation.'],
           nextReviewCondition: 'Review again only on a material change and within cadence limits.', evidenceIds }) } }],
