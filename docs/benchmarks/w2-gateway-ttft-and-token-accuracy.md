@@ -1,6 +1,6 @@
 # Wave 2 gateway latency and token accuracy
 
-Generated from a completed offline run: **2026-12-02T18:26:18.851Z**.
+Generated from a completed offline run: **2026-12-02T19:11:46.941Z**.
 
 **Verdict:** controlled loopback SSE exposes text before buffered completion plus polling. The fixed text-only corpus passes the ≤10% per-case error gate against an independent offline tokenizer. Two published provider receipts check the original English requests.
 
@@ -14,7 +14,7 @@ node node_modules/tsx/dist/cli.mjs --tsconfig tsconfig.node.json scripts/benchma
 
 Python must have `tiktoken==0.13.0` and its `o200k_base` vocabulary already cached; the oracle disables sockets and fails rather than download missing assets. Runtime dependencies are the checkout's `tsx`, `pg` and actual B2 `js-tiktoken` dependency. No package installation occurs in this harness.
 
-Only `postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_bench_test` is used. The database must already exist on disposable PG16; the script does not provision or connect to another database. It verifies database identity and server major version, creates a connection-local TEMP table and drops it automatically on disconnect. It performs no application migrations, truncation, or persistent schema changes. Fixture HTTP binds only 127.0.0.1 on an ephemeral port; injected transport rejects every other origin and redirects. No dotenv, credentials, external models, provider traffic, or paid requests are needed.
+The default database is `postgres://postgres:test-only@127.0.0.1:55450/squabble_w2_bench_test`. Set `BENCHMARK_TEST_DATABASE_URL` to use another explicitly authorized loopback database whose name contains `test`. This run used `squabble_w2_b3_test`. The database must already exist on disposable PG16; the script does not provision or connect to another database. It verifies database identity and server major version, creates a connection-local TEMP table and drops it automatically on disconnect. It performs no application migrations, truncation, or persistent schema changes. Fixture HTTP binds only 127.0.0.1 on an ephemeral port; injected transport rejects every other origin and redirects. No dotenv, credentials, external models, provider traffic, or paid requests are needed.
 
 The script writes `scripts/benchmarks/w2-gateway-evidence.json` and this report. The harness checks its measured source files for changes during the timed run. Missing APIs, DB, reference vocabulary, malformed output and accuracy failures are not skipped. Run with `--poll-ms 250` only for a fast smoke check; that is a different polling scenario and replaces the report. Defaults are the acceptance scenario.
 
@@ -22,19 +22,19 @@ The script writes `scripts/benchmarks/w2-gateway-evidence.json` and this report.
 
 Uses actual `AiSdkModelAdapter.generate(request, connection)` and `stream(request, connection, signal, observer)`. Both send actual HTTP requests and validate the complete returned Chinese text and final usage. The stream observer must receive nonempty text; empty role frames do not start TTFT. The gateway emits six chunks after 35 ms initial delay, with 15 ms between chunks, and finishes around 125 ms plus scheduler overhead. The old path waits for the same complete response and a real loopback GET at the next 2000 ms polling tick.
 
-This is an adapter/consumer benchmark, **not** the authenticated research controller, durable event replay, React paint, or the previous production UI. Polling is fixed to a request-aligned phase and is intentionally reproducible; random production phase can save up to one polling interval. The consumer clock starts before the SDK call. The adapter starts its TTFT clock at dispatch after acquiring a provider slot, and stops it at the first visible text delta. Buffered adapter TTFT stays NULL; its consumer-visible delay is reported separately. The reported adapter TPOT uses synthetic completion_tokens=12 and is only timing-plumbing evidence, not measured model throughput. Synthetic usage is never passed to the tokenizer accuracy gate.
+This is an adapter/consumer benchmark, **not** the authenticated research controller, durable event replay, React paint, or the previous production UI. Polling is fixed to a request-aligned phase and is intentionally reproducible; random production phase can save up to one polling interval. The consumer clock starts before the SDK call. The adapter starts its TTFT clock at dispatch after acquiring a provider slot, and stops it at the first visible text delta. Buffered adapter TTFT stays NULL; its consumer-visible delay is reported separately. The fixture emits no reasoning or tool events, so its observer declares outputTokenBasis='visible_text'. The reported adapter TPOT uses synthetic completion_tokens=12 and is only timing-plumbing evidence, not measured model throughput. Synthetic usage is never passed to the tokenizer accuracy gate.
 
 5 batches × 4 pairs, alternating A/B and B/A, concurrency 1; two unreported warmups. 42 gateway POST requests verified; 0 failures. Every measurement inserted into real PG16 and then aggregated by (provider, model, mode); no JS p95 substitutes.
 
 | Mode | n | Consumer visible p50 / p95 / p99 ms | Adapter TTFT p50 / p95 / p99 ms | Adapter total p50 / p95 / p99 ms | Synthetic TPOT p50 / p95 / p99 ms | Provider admission p50 / p95 / p99 ms |
 |---|---:|---|---|---|---|---|
-| poll | 20 | 2016.011 / 2044.913 / 2080.205 | unknown | 143.241 / 154.335 / 159.980 | unknown | unknown |
-| sse | 20 | 59.085 / 105.572 / 107.923 | 56.000 / 75.400 / 96.680 | 259.856 / 303.391 / 320.378 | unknown | 0.025 / 0.332 / 0.561 |
+| poll | 20 | 2010.028 / 2021.101 / 2033.817 | unknown | 134.432 / 146.331 / 155.090 | unknown | unknown |
+| sse | 20 | 54.200 / 61.088 / 76.472 | 52.000 / 55.850 / 68.770 | 200.280 / 276.034 / 361.600 | 11.091 / 14.509 / 15.338 | 0.024 / 0.081 / 0.365 |
 
 | Mode | Five batch visible p50 values (ms) | Median batch p50 | Batch p50 range |
 |---|---|---:|---|
-| poll | 2029.686, 2006.347, 2018.161, 2010.845, 2016.898 | 2016.898 | 2006.347–2029.686 |
-| sse | 63.863, 58.379, 53.291, 53.321, 71.205 | 58.379 | 53.291–71.205 |
+| poll | 2007.945, 2012.250, 2009.738, 2010.039, 2014.529 | 2010.039 | 2007.945–2014.529 |
+| sse | 55.786, 53.679, 53.459, 48.599, 49.733 | 53.459 | 48.599–55.786 |
 
 Limiter: the imposed gateway delays and fixed polling interval dominate. The shared Windows development host is not isolated; sides alternate to reduce drift. Node v24.16.0, 8 logical CPUs, PG version number 160015. Windows load average is unavailable. Small samples support this fixture comparison, not stable production p99/SLO estimates. No throughput or concurrency-capacity claim is made.
 
@@ -87,7 +87,7 @@ Actual B2 `usageCostUsd` calculates cold/warm costs, independently cross-checked
 
 ## B3 PostgreSQL quantiles and stage limits
 
-Actual measured sample INSERT round-trip p50 / p95 / p99: **14.854 / 84.803 / 195.799 ms**. These measure TEMP-table writes, not Guard queries. The benchmark executes this SQL on PG16:
+Actual measured sample INSERT round-trip p50 / p95 / p99: **3.713 / 25.182 / 52.509 ms**. These measure TEMP-table writes, not Guard queries. The benchmark executes this SQL on PG16:
 
 ```sql
 SELECT mode, provider, model, count(*)::int AS n,
@@ -99,7 +99,7 @@ SELECT mode, provider, model, count(*)::int AS n,
       FROM w2_samples GROUP BY mode, provider, model ORDER BY mode;
 ```
 
-The harness also executes the actual B3 `aggregateGatewayStages` function through Drizzle SQL compilation on a connection-local TEMP `telemetry_spans` relation populated with the measured samples. Both provider/model groups must match the control query's counts and p95 Total/TTFT values exactly. Its measured query round-trip is **33.866 ms** (one observation, not a performance distribution). Compiled production SQL and returned stage values are in the evidence JSON.
+The harness also executes the actual B3 `aggregateGatewayStages` function through Drizzle SQL compilation on a connection-local TEMP `telemetry_spans` relation populated with the measured samples. Both provider/model groups must match the control query's counts and p95 Total/TTFT/TPOT values exactly. Every text-only SSE sample must have positive TPOT; production PG TPOT count must equal the SSE sample count with positive p95. Buffered TPOT remains NULL with zero observed samples. Its measured query round-trip is **17.120 ms** (one observation, not a performance distribution). Compiled production SQL and returned stage values are in the evidence JSON.
 
 This validates the real aggregation function, but not TelemetryService's authorization filters or application persistence/migration path: the synthetic visibility predicate is TRUE. The stream observer supplies actual provider admission time and retry count. Guard and Assemble have zero observed samples in this adapter-only workload. The production query must return the observed admission sample count and p95. The measured adapter timing callback supplies TTFT/TPOT/Total. The telemetry integration suite exercises persistence, authorization and the model-stage denominators on application tables.
 
@@ -113,7 +113,7 @@ The browser streaming fixture covers first text while the run is active and curs
 
 ## Provenance
 
-Checkout HEAD at run: `baee060a3c0251527b608fefc347438073519f01`. File hashes below identify the measured implementations. Raw samples are in [w2-gateway-evidence.json](../../scripts/benchmarks/w2-gateway-evidence.json).
+Checkout HEAD at run: `3b3eb370b4b226d14b22e6aa3e6b0baf13c096bf`. File hashes below identify the measured implementations. Raw samples are in [w2-gateway-evidence.json](../../scripts/benchmarks/w2-gateway-evidence.json).
 
 | Source | SHA-256 |
 |---|---|
