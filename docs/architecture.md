@@ -24,6 +24,20 @@ The development phase is Web-only. Desktop code remains for manual recovery; ord
 
 ## Module ownership
 
+Wave 2 gateway review against `f68e779`: all five flows retain their existing
+owner/source, publication, strategy and ledger writers. Within `research-core`,
+standard completions and SDK steps now share provider admission, circuit and
+abortable backoff primitives. Only proven pre-execution rejection permits retry
+or an explicit owner-scoped fallback chain; unknown paid outcomes retain their
+charge and stop. Zod schemas used by workflow decoding also own delivery
+structure validation; citation/pin checks remain in Council. Report revisions
+and blueprint proposals use typed decoding, with HTTP abort propagated for
+synchronous proposals. Model-attempt timing and separate task-kind schema
+validation spans are metadata-only. These are refinements inside the existing
+core-to-model and core-to-capture edges, so no new diagram ownership edge is
+needed. Full integration gates and B3 storage remain maintainer-owned. See
+[ADR 0003](adr/0003-at-most-once-billing-vs-gateway-failover.md).
+
 | Boundary | Responsibility | Dependency direction |
 |---|---|---|
 | `research-core` | Model calls, financial evidence/source adapters and portfolio context | Shared infrastructure; never imports current or retained orchestration |

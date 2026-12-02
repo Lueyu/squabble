@@ -261,6 +261,9 @@
       "entrypoints": [
         "server/modules/research-core/research-core.module.ts",
         "server/modules/research-core/llm.service.ts",
+        "server/modules/research-core/gateway-resilience.ts",
+        "server/modules/research-core/gateway-cancellation.ts",
+        "server/modules/research-core/structured-output.ts",
         "server/modules/research-core/evidence.service.ts",
         "server/modules/research-core/portfolio-context.service.ts",
         "server/modules/research-routing/research-routing.module.ts",

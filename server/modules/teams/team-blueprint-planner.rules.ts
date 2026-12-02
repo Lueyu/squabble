@@ -27,7 +27,7 @@ const candidateWorkSchema = z.object({
   reviewMode: z.enum(['independent', 'self_check']),
 }).strict();
 
-const candidateBlueprintSchema = z.object({
+export const candidateBlueprintSchema = z.object({
   schemaVersion: z.literal(1).optional().default(1),
   works: z.array(candidateWorkSchema).max(10),
   summary: z.object({

@@ -110,6 +110,15 @@ V5 的研究入口是 `/research`：左侧聊天／策略库、输入框 slash �
 查看提供者关系，再按需求读 [LlmService](../server/modules/research-core/llm.service.ts)、
 [EvidenceService](../server/modules/research-core/evidence.service.ts) 或
 [PortfolioContextService](../server/modules/research-core/portfolio-context.service.ts)。
+
+网关边界从 [gateway-resilience.ts](../server/modules/research-core/gateway-resilience.ts)
+读并发、令牌桶、熔断与可取消退避，再读
+[structured-output.ts](../server/modules/research-core/structured-output.ts) 的同源 Zod
+约束与本地校验。模型结果未知时保留可能费用并停止重发；修复是另一次受预算约束的生成。
+工作流交付结构由 [council-model-schemas.ts](../server/modules/council/council-model-schemas.ts)
+统一定义，引用、版本和发布权限仍由业务层复核。标准调用通过 `signal` 或现有
+`shouldContinue` 中止在途请求；同步蓝图请求还接入 HTTP 断开信号。具体账务取舍见
+[ADR 0003](adr/0003-at-most-once-billing-vs-gateway-failover.md)。
 注意一处保留边界：Settings 仍注册自己的 `LlmService`，本次没有重做全局设置依赖；
 原生执行器通过延迟查询取得，Core 不直接导入 `LocalAgentsModule`。
 

@@ -1,0 +1,131 @@
+# ADR 0003: At-most-once billing versus gateway failover
+
+Status: accepted for implementation on the Wave 2 Track 2 branch; integration and release are maintainer-owned.
+
+## Context
+
+A completion can finish at the provider after our socket times out or is aborted.
+Sending it again, including to a different model, can create another charge and
+another answer. A retry loop cannot establish whether the first inference ran.
+Availability therefore cannot take priority over an uncertain paid side effect.
+
+## Decision
+
+`LlmService` and `AiSdkModelAdapter` use the process-shared provider bulkhead,
+token bucket, three-state circuit breaker, Retry-After parser and full-jitter
+backoff in `research-core/gateway-resilience.ts`. SDK automatic retries remain
+zero. A provider is keyed by endpoint origin, so connection aliases cannot bypass
+its circuit or concurrency limit. Defaults are eight concurrent requests, a
+twenty-request burst, ten requests per second, five failures to open, and a
+thirty-second cooldown. One half-open probe may run; unrelated older completions
+cannot close its circuit or admit a second probe. Limits apply per process, not
+as a distributed quota; persistent owner budgets remain authoritative.
+
+| Evidence | Accounting | Retry/fallback |
+| --- | --- | --- |
+| Local open circuit or cancellation while queued | No reservation or transport | Open circuit may select an authorized fallback; cancellation stops |
+| DNS failure / connection refused before a connection exists | Settle the individual reservation with confirmed zero usage | Bounded retry or explicitly authorized fallback |
+| Explicit 429/502/503/504 rejection without completion or usage evidence | Confirmed zero for that attempt | Bounded retry, honoring Retry-After, or authorized fallback |
+| Authentication / malformed request rejection | Confirmed zero only when no inference evidence exists | Stop; do not hide configuration failures with fallback |
+| Timeout, reset, write failure, post-dispatch abort, other ambiguous transport failure | `failed_unknown`; retain the reservation ceiling | Never resend or fallback |
+| Error HTTP status containing completion/usage evidence | `failed_unknown` | Never resend or fallback |
+| Complete response with invalid structure | Settle the completed inference using reported usage | No transport retry; a separately authorized repair may run |
+| Accounting or dispatch guard failure | Preserve the ledger's authoritative state | Never resend or fallback |
+
+Every actual standard transport attempt obtains its own reservation. Retry and
+fallback attempts share the original task ID and finite call/token limits.
+Only proven pre-execution rejections release a charge; the presence of an error
+status alone cannot override completion evidence. HTTP status based rejection
+classification relies on the configured compatible gateway honoring that contract;
+the application cannot prove a dishonest provider's invoice. Transport exceptions
+are sanitized before being exposed and do not expose credentials or private bodies.
+
+Fallback is an explicit server-owned `fallbackConnectionIds` allowlist in
+`LlmCallOptions`, resolved through the same owner's saved Settings connections.
+It does not scan other owners' connections, substitute the environment key, or
+silently replace a frozen team executor. A strict-schema request cannot fall
+back to a model without that capability. Every selected model is independently
+reserved through `LlmBudgetService`, preserving its input/output limits.
+Existing pinned Council callers do not opt into fallback. Runtime model steps
+also retain their frozen connection/model; SDK transport retry cannot change it.
+
+## Structured output and repair
+
+Zod owns the model shape. `structured-output.ts` exports it to JSON Schema and
+uses that same schema to validate the complete JSON document. It never extracts
+an object greedily from prose. Supported models use strict `json_schema`;
+unsupported models use `json_object` plus a schema instruction included in the
+budgeted messages. Optional object fields use required nullable wire sentinels
+for strict providers and are restored before local validation. Domain checks
+such as evidence ownership, pinned skill hashes, DAG validity and final
+publication authority remain with their business owners.
+
+`structuredOutput.repair: true` authorizes at most one new generation only after
+a completed, known-usage response from a non-strict provider fails validation.
+Both generations are charged, share the task budget, and preserve private
+response receipts before validation. A repair uses a distinct `:json-repair`
+purpose. Field paths and Zod issue codes form the diagnostics; no private
+values enter telemetry. A strict-provider violation, unknown usage, cancellation,
+budget denial, receipt persistence failure or an invalid second answer stops.
+Legacy untyped JSON calls never implicitly authorize a repair.
+
+Production schema callers include workflow work/review, report-section revisions
+and team blueprint proposals. `validateDelivery` consumes the same structural
+schema and then checks source/pin/date semantics. Team summary execution plans
+retain their separately validated extensible legacy contract: the summary prompt
+uses the generated core delivery schema, while its execution plan still goes
+through `readModelExecutionPlan`. It is not forced into a closed schema that
+would silently remove proposed strategy fields. Blueprint semantic repair remains
+owned by the planner and is not compounded with gateway schema repair.
+
+## Cancellation and observation
+
+`LlmCallOptions.signal` reaches Axios. `gatewayCancellation` also polls an existing
+`shouldContinue` guard every 250ms while queued, backing off or in flight; guard
+calls are coalesced, and a false result or guard failure aborts transport. The
+HTTP adapter listens to request abort and premature response close, not ordinary
+request-body completion. Blueprint proposals use it on the production route.
+Durable Council requests use their existing revision/status continuation guards;
+a subscriber disconnect does not cancel a durable job that must survive it.
+
+`model-attempt` carries measured `queueMs`, `guardMs`, `assembleMs`, `retryCount`,
+`totalMs` and `cachedInputTokens`. Queue covers provider admission; guard covers
+continuation and reservation/dispatch checks; assembly covers request body and
+output-limit construction; total ends at the transport response/failure boundary, before accounting. Callback
+`onGatewayTiming` exposes the same measurements and cannot change execution if
+an observer throws. TTFT/TPOT are not invented for nonstream requests. Cached
+tokens are null unless the provider reports a valid count within known input
+usage. The B3 owner supplies storage/filter/aggregation support.
+
+Each decoded answer, including each repair, emits `model-schema-validation`,
+`kind: task`, with provider and actual reported model (`unreported` if absent),
+all token counts null, and completed/failed status. Failure carries
+`LLM_INVALID_JSON`. These spans provide the validation denominator without
+double counting paid tokens. Parent/run IDs point to the actual attempt.
+
+## Consequences and verification
+
+Ambiguous failures reduce availability deliberately. Abort stops local waiting;
+it cannot promise that the provider stopped inference or that no charge occurred.
+Process-local limits are not cross-worker quotas, and a fallback chain is not a
+permission to change a frozen executor. Live provider behavior and invoices are
+not verified by offline tests.
+
+Focused tests exercise real Zod/SDK/Axios code with fake provider transports,
+ledger doubles, cancellation signals and deterministic circuit clocks. The
+Track 1 registry is imported directly as `../llm-budget/model-registry`;
+`gpt-4.1` exercises its known strict-schema capability and an unknown model
+exercises the conservative JSON-mode path. No registry monkeypatch is used.
+Gateway tests require the real Track 1 module in the checkout.
+
+The HTTP budget tests explicitly distinguish a 503 carrying completion or usage
+evidence (one send, retain unknown cost) from an output-free pre-execution 503
+(bounded retry, zero release for that rejection). A successful retry without
+provider usage retains its reserved charge and reports usage unknown.
+
+Strict wire export removes Zod default annotations, maps literals to enum,
+requires every object key, and uses nullable sentinels for optional keys. Local
+Zod parsing retains the original defaults, refinements and domain semantics.
+Unsupported roots, open maps, tuples or unsupported schema-composition keywords
+fail before a paid transport rather than being silently weakened. Offline
+contract checks do not establish live provider acceptance or invoice behavior.

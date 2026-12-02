@@ -1,9 +1,9 @@
+import { researchDeliverySchema } from './council-model-schemas';
 import { BadRequestException } from '@nestjs/common';
 import type { CouncilMember } from '../../../shared/council.interface';
 import type { ResearchDelivery, ResearchGoal, ResearchSkillPin, ResearchTaskKind, ResearchWorkflowConfig } from '../../../shared/research-workflow.interface';
 import { normalizeTicker } from './council.rules';
 import { canonicalResearchTicker } from '../research-tools/research-valuation';
-import { thesisCandidateSchema } from '../research-memory/research-memory.requests';
 import { normalizeThesisContent, validateThesisReferences } from '../research-memory/research-memory.theses';
 
 export interface TaskPlan { key: ResearchTaskKind; dependencies: ResearchTaskKind[]; memberId: string; position: number;
@@ -51,34 +51,23 @@ export function dependentTaskKeys(tasks: Array<Pick<TaskPlan, 'key' | 'dependenc
 
 export function validateDelivery(raw: unknown, validIds: Set<string>, pins: ResearchSkillPin[]): ResearchDelivery {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('DELIVERY_INVALID');
-  const v = raw as Record<string, unknown>;
-  const text = (s: unknown, max = 6000): string => { if (typeof s !== 'string' || !s.trim() || s.length > max) throw new Error('DELIVERY_INVALID'); return s.trim(); };
-  const strings = (s: unknown, max = 12): string[] => { if (!Array.isArray(s) || s.length > max) throw new Error('DELIVERY_INVALID'); return s.map(x => text(x, 2000)); };
-  const evidenceIds = strings(v.evidenceIds, 20);
-  const gaps = strings(v.gaps);
-  if (evidenceIds.some(id => !validIds.has(id)) || (!evidenceIds.length && !gaps.length)) throw new Error('DELIVERY_CITATION_INVALID');
-  if (!Array.isArray(v.skillVersions) || v.skillVersions.length !== pins.length || pins.some(pin =>
-    !(v.skillVersions as Record<string, unknown>[]).some(s => s.id === pin.id && s.version === pin.version && s.hash === pin.hash))) throw new Error('DELIVERY_SKILL_VERSION_INVALID');
-  const asOf = text(v.asOf, 40);
-  if (!Number.isFinite(Date.parse(asOf))) throw new Error('DELIVERY_DATE_INVALID');
-  const response = v.response as Record<string, unknown> | undefined;
-  if (!response || typeof response !== 'object') throw new Error('DELIVERY_RESPONSE_INVALID');
-  if (v.currency !== null && (typeof v.currency !== 'string' || !/^[A-Z]{3}$/.test(v.currency))) throw new Error('DELIVERY_CURRENCY_INVALID');
-  let thesisCandidates: ResearchDelivery['thesisCandidates'];
-  if (v.thesisCandidates !== undefined) {
-    if (!Array.isArray(v.thesisCandidates) || !v.thesisCandidates.length || v.thesisCandidates.length > 5) throw new Error('DELIVERY_THESIS_INVALID');
-    thesisCandidates = v.thesisCandidates.map(candidate => {
-      const parsed = thesisCandidateSchema.safeParse(candidate);
-      if (!parsed.success) throw new Error('DELIVERY_THESIS_INVALID');
-      if (!validateThesisReferences(parsed.data, validIds)) throw new Error('DELIVERY_CITATION_INVALID');
-      return { ...normalizeThesisContent(parsed.data, 'agent'), ...(parsed.data.expiresAt !== undefined ? { expiresAt: parsed.data.expiresAt } : {}) };
-    });
+  // Extension fields (execution plan / native sources) keep their existing validation owners.
+  const parsed = researchDeliverySchema.strip().safeParse(raw);
+  if (!parsed.success) {
+    const field = parsed.error.issues[0]?.path[0];
+    throw new Error(field === 'currency' ? 'DELIVERY_CURRENCY_INVALID'
+      : field === 'response' ? 'DELIVERY_RESPONSE_INVALID'
+        : field === 'thesisCandidates' ? 'DELIVERY_THESIS_INVALID' : 'DELIVERY_INVALID');
   }
-  return { conclusion: text(v.conclusion), evidenceIds, asOf, currency: v.currency as string | null, units: text(v.units, 100),
-    ...(thesisCandidates ? { thesisCandidates } : {}),
-    ...(['positive', 'balanced', 'cautious'].includes(String(v.researchStance))
-      ? { researchStance: v.researchStance as ResearchDelivery['researchStance'] } : {}),
-    assumptions: strings(v.assumptions), gaps, skillVersions: pins.map(({ id, version, hash }) => ({ id, version, hash })),
-    response: { thesis: text(response.thesis), evidencePoints: strings(response.evidencePoints), risks: strings(response.risks),
-      nextChecks: strings(response.nextChecks), ...(response.details ? { details: text(response.details, 20000) } : {}) } };
+  const value = parsed.data;
+  if (value.evidenceIds.some(id => !validIds.has(id)) || (!value.evidenceIds.length && !value.gaps.length)) throw new Error('DELIVERY_CITATION_INVALID');
+  if (value.skillVersions.length !== pins.length || pins.some(pin =>
+    !value.skillVersions.some(skill => skill.id === pin.id && skill.version === pin.version && skill.hash === pin.hash))) throw new Error('DELIVERY_SKILL_VERSION_INVALID');
+  if (!Number.isFinite(Date.parse(value.asOf))) throw new Error('DELIVERY_DATE_INVALID');
+  const thesisCandidates = value.thesisCandidates?.map(candidate => {
+    if (!validateThesisReferences(candidate, validIds)) throw new Error('DELIVERY_CITATION_INVALID');
+    return { ...normalizeThesisContent(candidate, 'agent'), ...(candidate.expiresAt !== undefined ? { expiresAt: candidate.expiresAt } : {}) };
+  });
+  return { ...value, currency: value.currency, skillVersions: pins.map(({ id, version, hash }) => ({ id, version, hash })),
+    ...(thesisCandidates ? { thesisCandidates } : {}) };
 }

@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { z } from 'zod';
+import { decodeStructured, structuredResponseFormat } from './structured-output';
+
+test('strict schema and local validation derive from one Zod source, optional null sentinels restore correctly', () => {
+  const schema = z.object({ decision: z.enum(['wait', 'reject']), reason: z.string().optional(), currency: z.string().nullable(),
+    nested: z.object({ details: z.string().optional() }), values: z.array(z.object({ note: z.string().optional() })) }).strict();
+  const output = { name: 'decision', schema };
+  const format = structuredResponseFormat(output, true);
+  assert.equal(format.type, 'json_schema');
+  assert.equal(format.json_schema.strict, true);
+  assert.deepEqual(format.json_schema.schema.required, ['decision', 'reason', 'currency', 'nested', 'values']);
+  assert.deepEqual(decodeStructured('{"decision":"wait","reason":null,"currency":null,"nested":{"details":null},"values":[{"note":null}]}', output, true),
+    { data: { decision: 'wait', currency: null, nested: {}, values: [{}] }, diagnostics: [] });
+  assert.deepEqual(structuredResponseFormat(output, false), { type: 'json_object' });
+  assert.ok(decodeStructured('{"decision":17}', output).diagnostics.some(line => line.startsWith('decision:')));
+});
+
+test('parser accepts one complete document or fence, never greedy prose extraction, diagnostics redact values', () => {
+  assert.deepEqual(decodeStructured('```json\n{"ok":true}\n```').data, { ok: true });
+  assert.ok(decodeStructured('prefix {"ok":true} suffix').diagnostics.length);
+  assert.ok(decodeStructured('{"ok":true} {"second":true}').diagnostics.length);
+  const parsed = decodeStructured('{"value":"private-secret"}', { name: 'redacted', schema: z.object({ value: z.number() }) });
+  assert.doesNotMatch(JSON.stringify(parsed), /private-secret/);
+});
+
+test('optional nullable values survive, unknown null keys fail and nested union sentinels restore', () => {
+  const shape = z.object({ optionalNullable: z.string().nullable().optional(),
+    detail: z.discriminatedUnion('kind', [z.object({ kind: z.literal('a'), note: z.string().optional() }).strict(),
+      z.object({ kind: z.literal('b'), count: z.number().optional() }).strict()]) }).strict();
+  const output = { name: 'union', schema: shape };
+  assert.deepEqual(decodeStructured('{"optionalNullable":null,"detail":{"kind":"a","note":null}}', output, true),
+    { data: { optionalNullable: null, detail: { kind: 'a' } }, diagnostics: [] });
+  assert.ok(decodeStructured('{"extra":null,"detail":{"kind":"a"}}', output).diagnostics.length);
+});
+
+test('plain JSON mode does not treat invalid null values as strict-wire optional sentinels', () => {
+  const output = { name: 'optional', schema: z.object({ note: z.string().optional() }).strict() };
+  assert.deepEqual(decodeStructured('{"note":null}', output).diagnostics, ['note: invalid_type']);
+  assert.deepEqual(decodeStructured('{"note":null}', output, true), { data: {}, diagnostics: [] });
+});
+
+test('strict export omits defaults and represents literals as enum while Zod keeps defaults and refinements', () => {
+  const schema = z.object({ version: z.literal(1).default(1), start: z.number(), end: z.number() })
+    .strict().refine(value => value.start < value.end);
+  const output = { name: 'interval', schema };
+  const wire = structuredResponseFormat(output, true).json_schema.schema;
+  assert.deepEqual(wire.properties.version, { type: 'number', enum: [1] });
+  assert.deepEqual(decodeStructured('{"start":1,"end":2}', output).data, { version: 1, start: 1, end: 2 });
+  assert.ok(decodeStructured('{"version":1,"start":2,"end":1}', output, true).diagnostics.length);
+});
+
+test('strict requests reject unsupported roots, open maps and tuples instead of silently changing their schema', () => {
+  for (const schema of [z.array(z.string()), z.union([z.object({ a: z.string() }), z.object({ b: z.string() })]),
+    z.object({ map: z.record(z.string(), z.string()) }), z.object({ pair: z.tuple([z.string(), z.number()]) }),
+    z.looseObject({ note: z.string() })]) {
+    assert.throws(() => structuredResponseFormat({ name: 'unsupported', schema }, true), /LLM_JSON_SCHEMA_UNSUPPORTED/);
+  }
+  assert.throws(() => structuredResponseFormat({ name: 'invalid/schema', schema: z.object({}) }, true), /NAME_INVALID/);
+});

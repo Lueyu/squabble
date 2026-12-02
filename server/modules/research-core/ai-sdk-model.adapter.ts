@@ -6,6 +6,7 @@ import axios from 'axios';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { jsonActionMessages } from './model-step.messages';
 import { settleTokenUsage } from '../llm-budget/llm-budget.rules';
+import { GatewayCircuitOpen, GatewayResilience, modelGateway, parseRetryAfterMs, retryDelayMs, sleepWithAbort } from './gateway-resilience';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
 import { validateAgentToolDescriptor } from '../../common/agent-contract';
 import { ModelStepTransportError, type ModelStepConnection, type ModelStepRequest, type ModelStepResult } from './model-step.interface';
@@ -17,33 +18,6 @@ export interface ModelStepRetryOptions {
   maxRetries?: number;
 }
 
-
-function parseRetryAfterMs(headerValue: string | null): number | undefined {
-  if (!headerValue?.trim()) return undefined;
-  const numeric = Number(headerValue.trim());
-  if (Number.isFinite(numeric) && numeric >= 0) return Math.min(3_000, Math.round(numeric * 1_000));
-  const parsedDate = Date.parse(headerValue);
-  if (Number.isFinite(parsedDate)) return Math.min(3_000, Math.max(0, parsedDate - Date.now()));
-  return undefined;
-}
-
-function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN' }));
-  }
-  if (delayMs <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      reject(new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN' }));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, delayMs);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
 
 function isPreSocketUrlError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -77,30 +51,46 @@ export class AiSdkModelAdapter {
   constructor(
     @Optional() @Inject('MODEL_STEP_FETCH') private readonly testFetch?: typeof fetch,
     @Optional() @Inject('MODEL_STEP_RETRY_OPTIONS') private readonly retryOptions?: ModelStepRetryOptions,
-  ) {}
+    @Optional() @Inject('MODEL_GATEWAY') gateway?: GatewayResilience,
+  ) { this.gateway = gateway ?? (testFetch ? new GatewayResilience() : modelGateway); }
+
+  private readonly gateway: GatewayResilience;
 
   private buildStepFetch(outerSignal?: AbortSignal): typeof fetch {
     const baseFetch = this.testFetch ?? publicModelFetch;
     const maxRetries = Math.min(2, Math.max(0, this.retryOptions?.maxRetries ?? 2));
     const baseDelayMs = Math.max(0, this.retryOptions?.retryBaseDelayMs ?? (this.testFetch ? 5 : 250));
     return async (input, init) => {
-      const effectiveSignal = init?.signal ?? outerSignal;
+      const signals = [init?.signal, outerSignal].filter((item): item is AbortSignal => Boolean(item));
+      const effectiveSignal = signals.length ? AbortSignal.any(signals) : undefined;
+      const provider = new URL(input instanceof Request ? input.url : String(input)).origin;
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         let response: Response;
+        let lease: Awaited<ReturnType<typeof modelGateway.acquire>>;
         try {
-          response = await baseFetch(input, init);
+          lease = await this.gateway.acquire(provider, effectiveSignal);
+          response = await baseFetch(input, { ...init, signal: effectiveSignal });
         } catch (error) {
+          lease?.finish('failure');
+          if (error instanceof GatewayCircuitOpen) throw new ModelStepTransportError({ kind: 'upstream_unavailable', code: 'MODEL_CIRCUIT_OPEN' });
           if (error instanceof ModelStepTransportError || isPreSocketUrlError(error)) throw error;
           throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', cause: error });
         }
-        if (response.status >= 200 && response.status < 300) return response;
+        if (response.status >= 200 && response.status < 300) { lease.finish('success'); return response; }
+        lease.finish([429, 502, 503, 504].includes(response.status) ? 'failure' : 'neutral');
         if ([429, 502, 503, 504].includes(response.status)) {
+          // An error status containing inference evidence is not a pre-execution rejection.
+          let body: unknown;
+          try { body = await response.clone().json(); } catch { /* Gateways may return plain error text. */ }
+          if (body && typeof body === 'object' && ('usage' in body || 'choices' in body && Array.isArray(body.choices) && body.choices.length)) {
+            await response.body?.cancel();
+            throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', httpStatus: response.status });
+          }
           const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
           if (attempt < maxRetries && !effectiveSignal?.aborted) {
-            const cap = Math.min(3_000, baseDelayMs * (2 ** attempt));
-            const fullJitter = cap > 0 ? Math.floor(Math.random() * (cap + 1)) : 0;
-            const delayMs = retryAfterMs !== undefined ? retryAfterMs : fullJitter;
-            await sleepWithAbort(delayMs, effectiveSignal);
+            await response.body?.cancel();
+            try { await sleepWithAbort(retryDelayMs(attempt, retryAfterMs, baseDelayMs), effectiveSignal); }
+            catch (cause) { throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', cause }); }
             continue;
           }
           throw new ModelStepTransportError({
