@@ -442,7 +442,7 @@ export class LlmService {
     options?: LlmCallOptions,
   ): Promise<{ data: unknown; tokens: number; tokensKnown?: boolean }> {
     const result = await this.chat(jsonChatMessages(messages), tier, userId, { ...options,
-      promptVersion: options.promptVersion ?? registeredPrompt('llm.json-protocol').promptVersion });
+      promptVersion: options?.promptVersion ?? registeredPrompt('llm.json-protocol').promptVersion });
     await options?.onResponseReceived?.(result);
 
     let cleaned = result.content.trim();

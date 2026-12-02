@@ -27,7 +27,7 @@ test('persisted authority rejects revocation followed by re-enable, including a 
   await assert.rejects(guard.verify(), /RUNTIME_SOURCE_OR_SCOPE_CHANGED/);
 });
 
-test('expiry and a change during initialization fail closed; old unstamped runs retain deep checks', async () => {
+test('expiry, initialization changes and unstamped authority cannot authorize dispatch', async () => {
   const before: GuardSnapshot = { version: 1, vector: 'selected-source:1' };
   let snapshot = before;
   const guard = new CouncilRuntimeGuard(async () => snapshot, async () => { snapshot = { ...before, vector: 'selected-source:2' }; }, Date.now() + 60000, before);
@@ -36,6 +36,6 @@ test('expiry and a change during initialization fail closed; old unstamped runs 
   await assert.rejects(expired.verify(), /RUNTIME_SOURCE_OR_SCOPE_CHANGED/);
   let checks = 0;
   const legacy = new CouncilRuntimeGuard(async () => assert.fail(), async () => { checks++; }, Date.now() + 60000);
-  await legacy.verify(); await legacy.verify();
-  assert.equal(checks, 2);
+  await assert.rejects(legacy.verify(), /RUNTIME_LEGACY_AUTHORITY_REAUTH_REQUIRED/);
+  assert.equal(checks, 0);
 });

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { registeredPrompt, registeredWorkflowPrompt } from '../research-core/prompt-registry';
 import { CouncilRuntimeGuard, readCouncilGuardSnapshot, selectCouncilGuardDependencies, councilGuardIds, storedGuardSelection, storedGuardSnapshot } from './council-runtime-guard';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -53,6 +54,8 @@ export async function verifyFrozenCouncilDatasets(db: PostgresJsDatabase, owner:
   }
 }
 
+const legacyReceiptUsage = z.object({ inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(), totalTokens: z.number().int().nonnegative().nullable() });
 type Session = typeof councilSessions.$inferSelect & { memberAttempt?: MemberAttempt };
 export class ResearchRuntimeSuspended extends Error {
   constructor(
@@ -105,6 +108,26 @@ export class CouncilToolRuntimeService {
     private readonly invocations: RuntimeInvocationsService, private readonly tools: ResearchToolsService,
     private readonly connections: ToolConnectionsService, private readonly toolBudgets: ToolBudgetService,
     private readonly budgets: LlmBudgetService, private readonly actions: ToolActionsService) {}
+
+  private async requireStampedAuthority(owner: string, run: Awaited<ReturnType<RuntimeJournalService['read']>>): Promise<void> {
+    if (run.policy.authoritySelection !== undefined && run.policy.authoritySnapshot !== undefined) return;
+    if (run.initialRequest && canonicalHash(run.initialRequest) !== run.initialRequestHash) throw new Error('RUNTIME_REQUEST_CONFLICT');
+    if (canonicalHash(run.frozenInput) !== run.frozenInputHash) throw new Error('RUNTIME_FROZEN_INPUT_CHANGED');
+    let settledReceipts = 0;
+    for (const step of run.steps) {
+      if (!step.responseEnc) continue;
+      await this.journal.request(owner, run.id, step.id);
+      const response: unknown = await this.journal.response(owner, run.id, step.id);
+      if (canonicalHash(response) !== step.responseHash) throw new Error('RUNTIME_RESPONSE_CONFLICT');
+      if (!step.budgetId) continue;
+      const usage = response && typeof response === 'object' && 'usage' in response ? response.usage : null;
+      const parsed = legacyReceiptUsage.safeParse(usage);
+      await this.dispatch.settle(owner, step.budgetId, parsed.success ? { inputTokens: parsed.data.inputTokens, outputTokens: parsed.data.outputTokens, totalTokens: parsed.data.totalTokens } : null);
+      settledReceipts++;
+    }
+    throw new ConflictException({ code: 'RUNTIME_LEGACY_AUTHORITY_REAUTH_REQUIRED', runId: run.id, settledReceipts,
+      message: 'Saved receipts were reconciled offline. This old run cannot prove continuous authority; start a newly authorized run before dispatch or publication.' });
+  }
 
   async eligible(owner: string, row: Session, member: CouncilMember): Promise<boolean> {
     if (member.executionMode === 'local' || member.executionMode === 'a2a' || row.checkpoint?.toolRuntimeVersion !== 1 || row.checkpoint.workflow) return false;
@@ -254,13 +277,14 @@ export class CouncilToolRuntimeService {
     const { owner, row, member } = input;
     if (!row.checkpoint) throw new Error('RUNTIME_CHECKPOINT_REQUIRED');
     const identity = this.identity(owner, row, member);
-    if (row.memberAttempt && !await new CouncilMemberAttemptsService(this.db).update(owner, row.memberAttempt.id,
-      { status: 'running', startedAt: new Date() })) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
     const toolScope: ResearchToolScope = { sessionId: row.id, revision: row.revision, memberId: member.id, memberName: member.name,
       managedRuntime: true,
       turn: row.checkpoint.nextTurn, ticker: row.ticker, language: row.language, webResearch: Boolean(row.profileSnapshot.council?.webResearch),
       expiresAt: Date.now() + 30 * 60_000, ...(row.memberAttempt ? { attemptId: row.memberAttempt.id } : {}) };
     let retained = await this.journal.find(identity);
+    if (retained) await this.requireStampedAuthority(owner, retained);
+    if (row.memberAttempt && !await new CouncilMemberAttemptsService(this.db).update(owner, row.memberAttempt.id,
+      { status: 'running', startedAt: new Date() })) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
     let request: ModelStepRequest;
     let dataClasses: AgentDataClass[] = ['public', ...(input.evidence.some(item => item.sourceName === 'Frozen owner context') ? ['portfolio' as const] : []),
       ...(input.evidence.some(item => item.libraryReferences?.length || item.agentMemory || item.sourceReferences?.length) ? ['private_material' as const] : [])];
@@ -300,7 +324,7 @@ export class CouncilToolRuntimeService {
       const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
         WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
       const authoritySelection = await selectCouncilGuardDependencies(this.db, owner, {
-        sessionId: row.id, defaultModelSettings: !request.connectionId, model: request.model, configHash: request.connectionConfigHash ?? '',
+        sessionId: row.id, scopeKind: row.memberAttempt ? 'member-attempt' : 'turn', defaultModelSettings: !request.connectionId, model: request.model, configHash: request.connectionConfigHash ?? '',
         ids: councilGuardIds({
           sessionId: row.id, connectionId: request.connectionId,
           member: { agentId: member.rosterAgentId, versionId: member.rosterAgentVersionId },
@@ -346,6 +370,7 @@ export class CouncilToolRuntimeService {
           authoritySnapshot, authoritySelection, sourceVersions, dataClasses, publicBrowserStartUrls: frozenPublicBrowserStartUrls(input.evidence) } });
       retained = await this.journal.read(owner, run.id);
     }
+    await this.requireStampedAuthority(owner, retained);
     const run = retained, frozen = run.frozenInput as RuntimeFrozenInputSnapshot;
     toolScope.frozenInstrumentIds = frozen.payload.holdings.map(item => item.instrumentId);
     toolScope.frozenAccountIds = [...new Set([...frozen.payload.holdings.map(item => item.accountId), ...frozen.payload.cash.map(item => item.accountId)])];
@@ -607,6 +632,7 @@ export class CouncilToolRuntimeService {
       attemptId: attempt.id, ...(teamContext ? { teamId: teamContext.teamId } : {}),
     };
     let retained = await this.journal.find(identity);
+    if (retained) await this.requireStampedAuthority(owner, retained);
     let request: ModelStepRequest;
     let dataClasses: AgentDataClass[] = [
       'public',
@@ -676,7 +702,7 @@ export class CouncilToolRuntimeService {
       const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
         WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
       const authoritySelection = await selectCouncilGuardDependencies(this.db, owner, {
-        sessionId: row.id, defaultModelSettings: !request.connectionId, model: request.model, configHash: request.connectionConfigHash ?? '',
+        sessionId: row.id, scopeKind: 'workflow', defaultModelSettings: !request.connectionId, model: request.model, configHash: request.connectionConfigHash ?? '',
         ids: councilGuardIds({
           sessionId: row.id, connectionId: request.connectionId,
           member: { agentId: member.rosterAgentId, versionId: member.rosterAgentVersionId },
@@ -728,6 +754,7 @@ export class CouncilToolRuntimeService {
       });
       retained = await this.journal.read(owner, run.id);
     }
+    await this.requireStampedAuthority(owner, retained);
     const run = retained, frozen = run.frozenInput as RuntimeFrozenInputSnapshot;
     await input.onRunCreated?.(run.id);
     toolScope.frozenInstrumentIds = frozen.payload.holdings.map(item => item.instrumentId);

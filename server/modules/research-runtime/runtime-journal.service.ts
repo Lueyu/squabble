@@ -177,6 +177,15 @@ export class RuntimeJournalService {
       await this.state(tx, row, 'result_received', { event: 'provider_result' }, 'result_received', stepId);
     });
   }
+  /** Offline receipt inspection preserves the historical request exactly; it grants no send permission. */
+  async request(owner: string, id: string, stepId: string): Promise<unknown> {
+    const run = await this.read(owner, id);
+    const step = run.steps.find(record => record.id === stepId);
+    if (!step) throw new NotFoundException('RUNTIME_STEP_NOT_FOUND');
+    const request = this.open(step.requestEnc);
+    if (canonicalHash(request) !== step.requestHash) throw new ConflictException('RUNTIME_REQUEST_CONFLICT');
+    return request;
+  }
   async response(owner: string, id: string, stepId: string): Promise<unknown> {
     await this.read(owner, id);
     const [step] = await this.db.select().from(steps).where(and(eq(steps.owner, owner), eq(steps.runId, id), eq(steps.id, stepId)));

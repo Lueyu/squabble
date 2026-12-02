@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from '../../common/platform';
 
 export interface GuardSnapshot { version: 1; vector: string }
-export interface GuardSelection { ids: string[]; sessionId: string; defaultModelSettings: boolean; model: string; configHash: string }
+export interface GuardSelection { ids: string[]; sessionId: string; defaultModelSettings: boolean; model: string; configHash: string; scopeKind?: 'turn' | 'member-attempt' | 'workflow' }
 export type GuardDatabase = Pick<PostgresJsDatabase, 'execute'>;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
@@ -17,7 +17,7 @@ function referencedIds(value: unknown, ids: Set<string>): void {
 export function councilGuardIds(value: unknown): string[] {
   const ids = new Set<string>(); referencedIds(value, ids); return [...ids].sort();
 }
-const selectionSchema = z.object({ ids: z.array(z.uuid()).max(2000), sessionId: z.uuid(), defaultModelSettings: z.boolean(), model: z.string(), configHash: z.string() }).strict();
+const selectionSchema = z.object({ ids: z.array(z.uuid()).max(2000), sessionId: z.uuid(), defaultModelSettings: z.boolean(), model: z.string(), configHash: z.string(), scopeKind: z.enum(['turn', 'member-attempt', 'workflow']).optional() }).strict();
 export function storedGuardSelection(value: unknown): GuardSelection | undefined {
   return value === undefined ? undefined : selectionSchema.parse(value);
 }
@@ -75,7 +75,7 @@ export async function readCouncilGuardSnapshot(db: GuardDatabase, owner: string,
     ['teams', 'owner_id', 'id', 'jsonb_build_array(scope_revision,binding_revision,status,current_version_id)'],
     ['team_account_bindings', 'owner_id', 'id', 'to_jsonb(xmin::text)'],
     ['team_source_grants', 'owner_id', 'id', 'to_jsonb(xmin::text)'],
-    ['team_commissions', 'owner_id', 'id', 'to_jsonb(xmin::text)'],
+    ['team_commissions', 'owner_id', 'id', 'jsonb_build_array(commission_revision,scope_revision,binding_revision,cancel_requested_at,state,budget_limit_revision)'],
     ['team_run_agreements', 'owner_id', 'id', 'to_jsonb(xmin::text)'],
     ['tool_connections', 'owner', 'id', 'to_jsonb(xmin::text)'],
     ['tool_catalog_versions', 'owner', 'id', 'to_jsonb(xmin::text)'],
@@ -87,7 +87,8 @@ export async function readCouncilGuardSnapshot(db: GuardDatabase, owner: string,
   const rows = await db.execute(sql`
     WITH versions AS (${sql.join(vectors, sql` UNION ALL `)}
       UNION ALL SELECT 'session',id::text,jsonb_build_array(revision,status,deleted_at,checkpoint->'cycleId',
-        checkpoint->'nextTurn',checkpoint->'inflight'->'id',checkpoint->'simple'->'stage')
+        CASE WHEN ${selection.scopeKind ?? 'turn'}='turn' THEN checkpoint->'nextTurn' ELSE NULL END,
+        CASE WHEN ${selection.scopeKind ?? 'turn'}='turn' THEN checkpoint->'inflight'->'id' ELSE NULL END,checkpoint->'simple'->'stage')
         FROM council_sessions WHERE owner=${owner} AND id=${selection.sessionId}::uuid
       UNION ALL SELECT 'source-session',id::text,to_jsonb(deleted_at) FROM council_sessions
         WHERE owner=${owner} AND id=ANY(${keys}::uuid[]) AND id<>${selection.sessionId}::uuid
@@ -138,7 +139,7 @@ export class CouncilRuntimeGuard {
 
   private async check(descriptor?: string, settlement = false): Promise<void> {
     if (Date.now() >= this.expiresAt) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
-    if (!this.baseline) { await this.deep(descriptor, settlement); return; }
+    if (!this.baseline) throw new Error('RUNTIME_LEGACY_AUTHORITY_REAUTH_REQUIRED');
     const current = await this.read();
     if (JSON.stringify(current) !== JSON.stringify(this.baseline)) {
       // Preserve the established precise denial (e.g. corrupted dataset); a passing deep check cannot rebase authority.

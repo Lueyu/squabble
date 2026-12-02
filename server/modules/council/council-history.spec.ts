@@ -66,3 +66,34 @@ test('an explicit newer position limit supersedes the older limit with both sour
   assert.deepEqual(result.pinnedFacts[1].supersedes, ['old']);
   assert.deepEqual(result.pinnedFacts[1].evidenceIds, ['decision:new']);
 });
+
+test('assistant proposals cannot supersede user constraints and unrelated ticker/account caps remain independent', () => {
+  const result = summarizeCouncilHistory([
+    { id: 'aapl', role: 'user', content: 'Maximum AAPL position allocation is 5%.' },
+    { id: 'assistant', role: 'researcher', content: 'Now change the maximum AAPL position allocation to 20%.' },
+    { id: 'msft', role: 'user', content: 'Now change maximum MSFT position allocation to 3%.' },
+    { id: 'account-a', role: 'user', content: 'Maximum AAPL position allocation for account: alpha is 4%.' },
+    { id: 'account-b', role: 'user', content: 'Now change maximum AAPL position allocation for account: beta to 2%.' },
+  ], [], budget);
+  assert.equal(result.pinnedFacts.find(fact => fact.messageId === 'aapl')?.status, 'active');
+  assert.equal(result.pinnedFacts.find(fact => fact.messageId === 'assistant')?.status, 'proposed');
+  assert.equal(result.pinnedFacts.find(fact => fact.messageId === 'msft')?.supersedes, undefined);
+  assert.equal(result.pinnedFacts.find(fact => fact.messageId === 'account-a')?.status, 'active');
+  assert.equal(result.pinnedFacts.find(fact => fact.messageId === 'account-b')?.supersedes, undefined);
+});
+
+test('ambiguous lowercase or named Chinese instrument scopes never collide as portfolio-wide limits', () => {
+  for (const pair of [
+    ['Maximum aapl position allocation is 5%.', 'Now change maximum msft position allocation to 3%.'],
+    ['苹果仓位上限为5%。', '将微软仓位上限改为3%。'],
+    ['Maximum 苹果 position allocation is 5%.', 'Now change maximum 微软 position allocation to 3%.'],
+    ['仓位上限苹果5%。', '将仓位上限改为微软3%。'],
+  ]) {
+    const result = summarizeCouncilHistory([
+      { id: 'first', role: 'user', content: pair[0] }, { id: 'second', role: 'user', content: pair[1] },
+    ], [], budget);
+    assert.equal(result.pinnedFacts[0].status, 'active');
+    assert.equal(result.pinnedFacts[1].status, 'active');
+    assert.equal(result.pinnedFacts[1].supersedes, undefined);
+  }
+});

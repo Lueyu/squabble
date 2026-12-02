@@ -4,9 +4,9 @@ export interface HistoryMessage {
 }
 export interface HistoryTokenBudget { maxTokens: number; countTokens(text: string): number }
 interface PinnedFact {
-  messageId: string; content: string; evidenceIds: string[];
+  messageId: string; sourceRole: string; content: string; evidenceIds: string[];
   kind: 'constraint' | 'target' | 'assumption' | 'numerical-conclusion';
-  status: 'active' | 'superseded'; supersedes?: string[];
+  status: 'active' | 'superseded' | 'proposed'; supersedes?: string[];
 }
 // A decimal point or ticker dot is never a boundary. Excerpts are always original substrings.
 const sentences = (content: string) => [...new Set(content.split(/(?<=[。！？!?\n])|(?<=\.)\s+(?=[A-Z])/u)
@@ -25,25 +25,41 @@ function factKind(content: string): PinnedFact['kind'] | null {
     ? 'numerical-conclusion' : null;
 }
 function factSubject(content: string): string | null {
-  if (/(仓位|持仓|position|allocation)/iu.test(content) && /(上限|不超过|不高于|limit|maximum|cap)/iu.test(content)) return 'position-cap';
-  if (/目标标的|target ticker|target symbol/iu.test(content)) return 'target-ticker';
-  return null; // Never infer that two unrelated constraints replace one another.
+  const account = content.match(/(?:\baccount(?: id)?|账户)\s*[:：=]\s*([\w-]+)/iu)?.[1] ?? null;
+  if (/\baccount\b|账户/iu.test(content) && !account) return null;
+  if (/目标标的|target ticker|target symbol/iu.test(content)) return `target-ticker:${account ?? 'all'}`;
+  if (!/(仓位|持仓|position|allocation)/iu.test(content) || !/(上限|不超过|不高于|limit|maximum|cap)/iu.test(content)) return null;
+  const words = new Set(['USD', 'HKD', 'CNY', 'RMB', 'MAX', 'MIN', 'MAXIMUM', 'MINIMUM', 'POSITION', 'ALLOCATION', 'LIMIT', 'CAP', 'NOW', 'CHANGE', 'THE', 'TO', 'IS']);
+  const tickers = [...content.matchAll(/\b[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*\b/gu)].map(match => match[0]).filter(word => !words.has(word));
+  const mainland = [...content.matchAll(/\b\d{6}(?:\.(?:SH|SZ|BJ))?\b/gu)].map(match => match[0]);
+  const symbols = [...new Set([...tickers, ...mainland])].sort();
+  if (!symbols.length) {
+    const globalChinese = /^(?:请|将|请将|把|现在|更新|调整|修改|已确认|确认|设定|设置|组合|整体|总)?(?:仓位|持仓)(?:上限|比例上限|限制|不超过)(?:为|是|从|改为|调整为|更新为|改成|不超过|设为|设置为|至|到|和|、|\s|[0-9.,%％。！!：:])+$/u.test(content);
+    const grammar = new Set(['maximum', 'minimum', 'position', 'positions', 'allocation', 'is', 'was', 'now', 'change', 'the',
+      'to', 'limit', 'cap', 'portfolio', 'all', 'for', 'my', 'our', 'from', 'revised', 'update', 'set', 'at', 'a', 'an', 'of', 'percent', 'percentage']);
+    const english = content.match(/[A-Za-z][A-Za-z-]*/gu) ?? [];
+    const globalEnglish = !/\p{Script=Han}/u.test(content) && english.length > 0 && english.every(word => grammar.has(word.toLowerCase()));
+    // A lowercase ticker or an unrecognized named Chinese scope is not evidence of a portfolio-wide limit.
+    if (!globalChinese && !globalEnglish) return null;
+  }
+  return `position-cap:${symbols.join(',') || 'portfolio'}:${account ?? 'all'}`;
 }
 
 export function summarizeCouncilHistory(messages: HistoryMessage[], pinnedFacts: string[], budget: HistoryTokenBudget, recentCount = 3) {
   if (!Number.isFinite(budget.maxTokens) || budget.maxTokens < 0) throw new Error('COUNCIL_CONTEXT_BUDGET_INVALID');
   const pins: PinnedFact[] = [...new Set(pinnedFacts.flatMap(sentences))].map(content => ({
-    messageId: 'investor-instructions', content, evidenceIds: [], kind: 'constraint', status: 'active',
+    messageId: 'investor-instructions', sourceRole: 'user', content, evidenceIds: [], kind: 'constraint', status: 'active',
   }));
   for (const message of messages) {
     for (const content of sentences(message.content)) {
       const kind = factKind(content);
       if (!kind) continue;
       const subject = factSubject(content);
-      const prior = revision.test(content) && subject ? pins.filter(pin => pin.status === 'active'
+      const prior = message.role === 'user' && revision.test(content) && subject ? pins.filter(pin => pin.sourceRole === 'user' && pin.status === 'active'
         && pin.messageId !== message.id && factSubject(pin.content) === subject) : [];
       for (const pin of prior) pin.status = 'superseded';
-      pins.push({ messageId: message.id, content, kind, status: 'active', evidenceIds: [...new Set(message.evidenceIds ?? [])],
+      pins.push({ messageId: message.id, sourceRole: message.role, content, kind,
+        status: message.role !== 'user' && kind !== 'numerical-conclusion' ? 'proposed' : 'active', evidenceIds: [...new Set(message.evidenceIds ?? [])],
         ...(prior.length ? { supersedes: [...new Set(prior.map(pin => pin.messageId))] } : {}) });
     }
   }
