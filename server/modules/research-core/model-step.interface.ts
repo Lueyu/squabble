@@ -10,6 +10,8 @@ export interface ModelStepRequest {
   /** Private fingerprint of endpoint, selected model configuration and credential. */
   connectionConfigHash?: string;
   model: string;
+  /** Absent on f68e779 receipts: frozen snapshot first. New runs pin the packing algorithm. */
+  prefixPackingVersion?: 'static-first@1';
   messages: ModelMessage[];
   catalog: AgentToolCatalogSnapshot;
   maxOutputTokens?: number;

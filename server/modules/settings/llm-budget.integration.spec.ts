@@ -8,10 +8,31 @@ import { LlmBudgetService } from '../llm-budget/llm-budget.service';
 import { BudgetExceededException, DEFAULT_LLM_BUDGET } from '../llm-budget/llm-budget.rules';
 
 // Only an explicitly supplied disposable database may be used by this suite.
+
+async function budgetFixture(max: number) {
+  const url = process.env.BUDGET_TEST_DATABASE_URL;
+  assert.ok(url && new URL(url).pathname.includes('test'), 'Disposable budget database required');
+  const schema = `budget_${randomUUID().replaceAll('-', '')}`;
+  const admin = postgres(url, { max: 1, onnotice: () => {} });
+  const client = postgres(url, { max, onnotice: () => {}, connection: { search_path: schema } });
+  const dispose = async () => {
+    await client.end();
+    try { await admin.unsafe(`drop schema if exists ${schema} cascade`); }
+    finally { await admin.end(); }
+  };
+  try {
+    await admin.unsafe(`create schema ${schema}`);
+    await client.unsafe(readFileSync('scripts/db/01_schema.sql', 'utf8'));
+    return { client, dispose };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}
 test('Postgres budgets serialize workers, isolate owners, persist usage and reject oversized input', {
   skip: !process.env.BUDGET_TEST_DATABASE_URL,
 }, async () => {
-  const client = postgres(process.env.BUDGET_TEST_DATABASE_URL!, { max: 8 });
+  const { client, dispose } = await budgetFixture(8);
   const alice = randomUUID();
   const bob = randomUUID();
   try {
@@ -59,14 +80,14 @@ test('Postgres budgets serialize workers, isolate owners, persist usage and reje
       (error: unknown) => error instanceof BudgetExceededException && error.reason === 'daily_tokens');
   } finally {
     await client`delete from users where id in (${alice}, ${bob})`;
-    await client.end();
+    await dispose();
   }
 });
 
-test('Postgres task, daily, monthly caps and optional cost estimates use persisted charged usage', {
+test('Postgres task, daily, monthly caps preserve charged usage and unknown historical costs', {
   skip: !process.env.BUDGET_TEST_DATABASE_URL,
 }, async (t) => {
-  const client = postgres(process.env.BUDGET_TEST_DATABASE_URL!, { max: 3 });
+  const { client, dispose } = await budgetFixture(3);
   const owner = randomUUID();
   try {
     await client`insert into users (id, username, password_hash) values
@@ -83,7 +104,8 @@ test('Postgres task, daily, monthly caps and optional cost estimates use persist
     await service.settle(owner, first.id, { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 });
     assert.equal((await service.getUsage(owner)).estimatedCostUsd, null);
     await service.saveSettings(owner, { ...limits, inputUsdPerMillion: 2, outputUsdPerMillion: 4, maxCallsPerTask: 1 });
-    assert.equal((await service.getUsage(owner)).estimatedCostUsd, 0.00006);
+    assert.equal((await service.getUsage(owner)).estimatedCostUsd, null,
+      'adding current rates cannot price an earlier reservation with no frozen tariff');
     await assert.rejects(() => service.reserve(owner, request), reason('task_calls'));
     await service.saveSettings(owner, limits);
     await client`update llm_budget_usage set charged_tokens = 550 where owner = ${owner}`;
@@ -100,14 +122,14 @@ test('Postgres task, daily, monthly caps and optional cost estimates use persist
     });
   } finally {
     await client`delete from users where id = ${owner}`;
-    await client.end();
+    await dispose();
   }
 });
 
 test('switching a user budget off removes limits while keeping usage, then restores the saved caps', {
   skip: !process.env.BUDGET_TEST_DATABASE_URL,
 }, async () => {
-  const client = postgres(process.env.BUDGET_TEST_DATABASE_URL!, { max: 3 });
+  const { client, dispose } = await budgetFixture(3);
   const owner = randomUUID();
   try {
     await client.unsafe(readFileSync('scripts/db/13_budget_toggle.sql', 'utf8'));
@@ -142,6 +164,53 @@ test('switching a user budget off removes limits while keeping usage, then resto
       (error: unknown) => error instanceof BudgetExceededException && error.reason === 'daily_calls');
   } finally {
     await client`delete from users where id = ${owner}`;
-    await client.end();
+    await dispose();
+  }
+});
+
+
+test('historical frozen costs survive rate changes, legacy unknown stays null, and new reservations use updated rates', {
+  skip: !process.env.BUDGET_TEST_DATABASE_URL,
+}, async () => {
+  const { client, dispose } = await budgetFixture(3);
+  const owner = randomUUID();
+  try {
+    await client`insert into users(id,username,password_hash) values
+      (${owner}, ${`frozen-${owner.slice(0, 8)}`}, 'test')`;
+    // Genuine pre-Wave-2 row: no tariff or cost columns were written by its originating build.
+    const [legacy] = await client`insert into llm_budget_usage
+      (owner,task_id,purpose,model,input_tokens,output_tokens,max_output_tokens,reserved_tokens,charged_tokens,status)
+      values(${owner},'legacy-unknown','test','fake',10,10,100,200,20,'completed') returning id`;
+    const service = new LlmBudgetService(drizzle(client));
+    const request = { model: 'fake', messages: [{ role: 'user', content: 'Financial facts' }], maxOutputTokens: 100 };
+    await service.saveSettings(owner, { ...DEFAULT_LLM_BUDGET, inputUsdPerMillion: 2, outputUsdPerMillion: 4 });
+    const first = await service.reserve(owner, { ...request, taskId: 'priced-before-change' });
+    await service.settle(owner, first.id, { prompt_tokens: 10, completion_tokens: 10 });
+    await service.saveSettings(owner, { ...DEFAULT_LLM_BUDGET, inputUsdPerMillion: 7, outputUsdPerMillion: 11 });
+    const second = await service.reserve(owner, { ...request, taskId: 'priced-after-change' });
+    const [reserved] = await client`select input_rate,cached_input_rate,output_rate,cost_usd,status
+      from llm_budget_usage where id=${second.id}`;
+    assert.equal(reserved.input_rate, '7.00000000');
+    assert.equal(reserved.cached_input_rate, '7.00000000');
+    assert.equal(reserved.output_rate, '11.00000000');
+    assert.equal(reserved.status, 'reserved');
+    assert.equal(reserved.cost_usd, ((second.inputTokens * 7 + second.maxOutputTokens * 11) / 1_000_000).toFixed(8));
+    await service.settle(owner, second.id, { prompt_tokens: 10, completion_tokens: 10 });
+    const history = await client`select id,input_rate,output_rate,cost_usd from llm_budget_usage where owner=${owner}`;
+    assert.equal(history.find(row => row.id === first.id)!.cost_usd, '0.00006000');
+    assert.equal(history.find(row => row.id === first.id)!.input_rate, '2.00000000');
+    assert.equal(history.find(row => row.id === first.id)!.output_rate, '4.00000000');
+    assert.equal(history.find(row => row.id === second.id)!.cost_usd, '0.00018000');
+    assert.equal(history.find(row => row.id === legacy.id)!.cost_usd, null);
+    assert.equal(history.find(row => row.id === legacy.id)!.input_rate, null);
+    const restarted = new LlmBudgetService(drizzle(client));
+    const usage = await restarted.getUsage(owner);
+    assert.equal(usage.estimatedCostUsd, null, 'a partial known subtotal is never a complete historical cost');
+    assert.equal(usage.recent.find(row => row.id === first.id)!.costUsd, '0.00006000');
+    assert.equal(usage.recent.find(row => row.id === second.id)!.costUsd, '0.00018000');
+    assert.equal(usage.recent.find(row => row.id === legacy.id)!.costUsd, null);
+  } finally {
+    await client`delete from users where id=${owner}`;
+    await dispose();
   }
 });

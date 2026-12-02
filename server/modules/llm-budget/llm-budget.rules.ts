@@ -219,11 +219,14 @@ export function countTextTokens(text: string, model = ''): number {
 }
 
 export function modelInputBudget(model: string, settings: Pick<LlmBudgetSettings,
-  'enabled' | 'maxInputTokens' | 'maxOutputTokens'>, outputTokens = settings.maxOutputTokens): number {
+  'enabled' | 'maxInputTokens' | 'maxOutputTokens'> & Partial<Pick<LlmBudgetSettings, 'perTaskTokenLimit'>>,
+  outputTokens = settings.maxOutputTokens, plannedCalls = 1): number {
   const capabilities = resolveModelCapabilities(model);
   const output = Math.min(outputTokens, capabilities.maxOutputTokens,
     settings.enabled ? settings.maxOutputTokens : capabilities.maxOutputTokens);
-  return Math.max(0, Math.min(capabilities.contextWindow - output - 32,
+  const taskShare = settings.enabled && settings.perTaskTokenLimit !== undefined
+    ? Math.floor(settings.perTaskTokenLimit / Math.max(1, Math.floor(plannedCalls))) - output : Infinity;
+  return Math.max(0, Math.min(capabilities.contextWindow - output - 32, taskShare,
     settings.enabled ? settings.maxInputTokens : capabilities.contextWindow));
 }
 

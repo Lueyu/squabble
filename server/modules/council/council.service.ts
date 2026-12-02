@@ -1609,7 +1609,11 @@ export class CouncilService implements OnModuleInit {
     const inputLimit = member.executionMode === 'a2a'
       ? modelInputBudget('', await this.budgets?.getSettings(userId) ?? DEFAULT_LLM_BUDGET, contextBudget.maxOutputTokens)
       : await this.llm.getInputLimit?.(userId, contextBudget, tier) ?? modelInputBudget(model, DEFAULT_LLM_BUDGET, contextBudget.maxOutputTokens);
-    const data = packDiscussionContext({ model, inputLimit, ticker: row.ticker, candidate: row.candidate, turn,
+    const contextSettings = await this.budgets?.getSettings(userId) ?? DEFAULT_LLM_BUDGET;
+    const roundInputLimit = Math.min(inputLimit, modelInputBudget(model, contextSettings, contextBudget.maxOutputTokens,
+      Math.max(1, row.checkpoint?.turns.length ?? 1)));
+    const data = packDiscussionContext({ model, inputLimit: roundInputLimit,
+      ...(row.checkpoint?.simple ? { publicClaims: discussion.flatMap(item => item.metadata?.claims ?? []) } : {}), ticker: row.ticker, candidate: row.candidate, turn,
       ...(hasThreadContext(row) ? { thread: threadPromptContext(row) } : {}),
       config: row.profileSnapshot, member, evidence: row.checkpoint?.simple?.stage === 'independent'
         ? row.checkpoint.simple.commonEvidence ?? row.evidenceSnapshot : row.evidenceSnapshot, systemPrompt,
@@ -1617,7 +1621,6 @@ export class CouncilService implements OnModuleInit {
       currentDiscussion: discussion.filter((item) => item.metadata?.cycleId === row.checkpoint?.cycleId),
       previousDiscussion: discussion.filter((item) => item.metadata?.cycleId !== row.checkpoint?.cycleId),
     });
-    if (row.checkpoint?.simple) Object.assign(data, { publicClaims: discussion.flatMap(item => item.metadata?.claims ?? []) });
     const prompt = [{ role: 'system' as const, content: systemPrompt },
       { role: 'user' as const, content: JSON.stringify(data) }];
     let actualExecutor: MemberOutput['actualExecutor'];
