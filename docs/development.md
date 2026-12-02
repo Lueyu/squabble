@@ -159,11 +159,10 @@ database identity, creates a fresh schema and restricts sockets to that database
 port and its temporary app listener. Model and local-agent responses are fictional;
 no personal instance or paid provider is used. URL query parameters are rejected.
 
-CI sets seven database integration variables: `BUDGET_TEST_DATABASE_URL`,
-`COUNCIL_TEST_DATABASE_URL`, `AUTH_TEST_DATABASE_URL`,
-`STRATEGY_TEST_DATABASE_URL`, `MEMORY_TEST_DATABASE_URL`,
-`RESEARCH_TEST_DATABASE_URL` and `EXPERIENCE_TEST_DATABASE_URL`.
-Channel tests optionally accept `CHANNEL_TEST_DATABASE_URL`. Durable-channel tests
+CI supplies a disposable PostgreSQL 16 service to the database-backed suites.
+The webapp job in `.github/workflows/ci.yml` lists each suite's connection variable.
+Historical Guard recovery tests also need the `f68e779` Git object and the
+dedicated `squabble_w2_b4_test` database on port 55450. Durable-channel tests
 fall back to `STRATEGY_TEST_DATABASE_URL`; Brief integration tests fall back to
 `COUNCIL_TEST_DATABASE_URL`. Set `CHANNEL_TEST_DATABASE_URL` explicitly for focused
 channel runs to cover both. Use an isolated **disposable test database**;

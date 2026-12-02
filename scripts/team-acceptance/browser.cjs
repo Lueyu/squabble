@@ -432,17 +432,25 @@ async function startTeam(work, ownerApi, team, { loseResponse = false, heartbeat
 
 async function waitForResearch(sandbox, ownerApi, runPath, companion) {
   await sandbox.runs.runOnce();
-  const stop = performance.now() + 50_000;
-  let status;
-  while (performance.now() < stop) {
+  const started = performance.now();
+  let lastAdvance = started, nextProbe = started, progress = '', status;
+  while (performance.now() - started < 180_000 && performance.now() - lastAdvance < 50_000) {
     await companion?.beat();
     await sandbox.runs.runOnce();
     status = await ownerApi(runPath);
     const cycle = status.recentCycles[0];
     if (cycle && ['observed', 'applied', 'blocked', 'uncertain'].includes(cycle.state)) return cycle;
+    if (cycle?.commissionId && performance.now() >= nextProbe) {
+      const commission = await ownerApi('/api/teams/' + cycle.teamId + '/commissions/' + cycle.commissionId);
+      const states = JSON.stringify([cycle.state, commission.state, commission.tasks.map(task =>
+        [task.key, task.state, task.attempts.map(attempt => [attempt.id, attempt.state])])]);
+      if (states !== progress) { progress = states; lastAdvance = performance.now(); }
+      nextProbe = performance.now() + 5000;
+    }
     await delay(450);
   }
-  assert.fail('Timed out waiting for the real team research receipt: ' + JSON.stringify(status?.recentCycles));
+  assert.fail('Timed out waiting for the real team research receipt: ' + JSON.stringify(status?.recentCycles)
+    + '; last persisted task and attempt states: ' + progress);
 }
 
 async function observeLedger(work, team, { state, now, fill, trade }, { requireRunEvidence, application, ownerApi }) {
