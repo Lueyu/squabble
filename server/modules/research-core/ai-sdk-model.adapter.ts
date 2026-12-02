@@ -6,6 +6,7 @@ import axios from 'axios';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { jsonActionMessages } from './model-step.messages';
 import { settleTokenUsage } from '../llm-budget/llm-budget.rules';
+import { isUnbilledGatewayRejection } from './gateway-response';
 import { GatewayCircuitOpen, GatewayResilience, modelGateway, parseRetryAfterMs, retryDelayMs, sleepWithAbort } from './gateway-resilience';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
 import { validateAgentToolDescriptor } from '../../common/agent-contract';
@@ -77,15 +78,14 @@ export class AiSdkModelAdapter {
           throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', cause: error });
         }
         if (response.status >= 200 && response.status < 300) { lease.finish('success'); return response; }
-        lease.finish([429, 502, 503, 504].includes(response.status) ? 'failure' : 'neutral');
+        lease.finish(response.status >= 500 ? 'failure' : 'neutral');
+        let body: unknown;
+        try { body = await response.clone().json(); } catch { /* Unreadable or incomplete error bodies remain unknown. */ }
+        if (!isUnbilledGatewayRejection(response.status, body)) {
+          await response.body?.cancel();
+          throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', httpStatus: response.status });
+        }
         if ([429, 502, 503, 504].includes(response.status)) {
-          // An error status containing inference evidence is not a pre-execution rejection.
-          let body: unknown;
-          try { body = await response.clone().json(); } catch { /* Gateways may return plain error text. */ }
-          if (body && typeof body === 'object' && ('usage' in body || 'choices' in body && Array.isArray(body.choices) && body.choices.length)) {
-            await response.body?.cancel();
-            throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', httpStatus: response.status });
-          }
           const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
           if (attempt < maxRetries && !effectiveSignal?.aborted) {
             await response.body?.cancel();
