@@ -1,6 +1,6 @@
 # Wave 2 gateway latency and token accuracy
 
-Generated from a completed offline run: **2026-12-02T19:11:46.941Z**.
+Generated from a completed offline run: **2026-12-02T20:56:46.799Z**.
 
 **Verdict:** controlled loopback SSE exposes text before buffered completion plus polling. The fixed text-only corpus passes the ≤10% per-case error gate against an independent offline tokenizer. Two published provider receipts check the original English requests.
 
@@ -28,13 +28,13 @@ This is an adapter/consumer benchmark, **not** the authenticated research contro
 
 | Mode | n | Consumer visible p50 / p95 / p99 ms | Adapter TTFT p50 / p95 / p99 ms | Adapter total p50 / p95 / p99 ms | Synthetic TPOT p50 / p95 / p99 ms | Provider admission p50 / p95 / p99 ms |
 |---|---:|---|---|---|---|---|
-| poll | 20 | 2010.028 / 2021.101 / 2033.817 | unknown | 134.432 / 146.331 / 155.090 | unknown | unknown |
-| sse | 20 | 54.200 / 61.088 / 76.472 | 52.000 / 55.850 / 68.770 | 200.280 / 276.034 / 361.600 | 11.091 / 14.509 / 15.338 | 0.024 / 0.081 / 0.365 |
+| poll | 20 | 2012.130 / 2028.393 / 2036.660 | unknown | 141.906 / 173.479 / 178.372 | unknown | unknown |
+| sse | 20 | 56.091 / 100.892 / 100.946 | 53.000 / 88.500 / 96.100 | 240.639 / 322.148 / 373.967 | 12.500 / 18.041 / 22.808 | 0.022 / 0.144 / 1.409 |
 
 | Mode | Five batch visible p50 values (ms) | Median batch p50 | Batch p50 range |
 |---|---|---:|---|
-| poll | 2007.945, 2012.250, 2009.738, 2010.039, 2014.529 | 2010.039 | 2007.945–2014.529 |
-| sse | 55.786, 53.679, 53.459, 48.599, 49.733 | 53.459 | 48.599–55.786 |
+| poll | 2010.583, 2010.857, 2014.889, 2012.130, 2015.652 | 2012.130 | 2010.583–2015.652 |
+| sse | 95.833, 57.730, 54.923, 53.898, 54.767 | 54.923 | 53.898–95.833 |
 
 Limiter: the imposed gateway delays and fixed polling interval dominate. The shared Windows development host is not isolated; sides alternate to reduce drift. Node v24.16.0, 8 logical CPUs, PG version number 160015. Windows load average is unavailable. Small samples support this fixture comparison, not stable production p99/SLO estimates. No throughput or concurrency-capacity claim is made.
 
@@ -87,7 +87,7 @@ Actual B2 `usageCostUsd` calculates cold/warm costs, independently cross-checked
 
 ## B3 PostgreSQL quantiles and stage limits
 
-Actual measured sample INSERT round-trip p50 / p95 / p99: **3.713 / 25.182 / 52.509 ms**. These measure TEMP-table writes, not Guard queries. The benchmark executes this SQL on PG16:
+Actual measured sample INSERT round-trip p50 / p95 / p99: **15.141 / 33.756 / 43.066 ms**. These measure TEMP-table writes, not Guard queries. The benchmark executes this SQL on PG16:
 
 ```sql
 SELECT mode, provider, model, count(*)::int AS n,
@@ -99,7 +99,7 @@ SELECT mode, provider, model, count(*)::int AS n,
       FROM w2_samples GROUP BY mode, provider, model ORDER BY mode;
 ```
 
-The harness also executes the actual B3 `aggregateGatewayStages` function through Drizzle SQL compilation on a connection-local TEMP `telemetry_spans` relation populated with the measured samples. Both provider/model groups must match the control query's counts and p95 Total/TTFT/TPOT values exactly. Every text-only SSE sample must have positive TPOT; production PG TPOT count must equal the SSE sample count with positive p95. Buffered TPOT remains NULL with zero observed samples. Its measured query round-trip is **17.120 ms** (one observation, not a performance distribution). Compiled production SQL and returned stage values are in the evidence JSON.
+The harness also executes the actual B3 `aggregateGatewayStages` function through Drizzle SQL compilation on a connection-local TEMP `telemetry_spans` relation populated with the measured samples. Both provider/model groups must match the control query's counts and p95 Total/TTFT/TPOT values exactly. Every text-only SSE sample must have positive TPOT; production PG TPOT count must equal the SSE sample count with positive p95. Buffered TPOT remains NULL with zero observed samples. Its measured query round-trip is **32.426 ms** (one observation, not a performance distribution). Compiled production SQL and returned stage values are in the evidence JSON.
 
 This validates the real aggregation function, but not TelemetryService's authorization filters or application persistence/migration path: the synthetic visibility predicate is TRUE. The stream observer supplies actual provider admission time and retry count. Guard and Assemble have zero observed samples in this adapter-only workload. The production query must return the observed admission sample count and p95. The measured adapter timing callback supplies TTFT/TPOT/Total. The telemetry integration suite exercises persistence, authorization and the model-stage denominators on application tables.
 
@@ -113,12 +113,12 @@ The browser streaming fixture covers first text while the run is active and curs
 
 ## Provenance
 
-Checkout HEAD at run: `3b3eb370b4b226d14b22e6aa3e6b0baf13c096bf`. File hashes below identify the measured implementations. Raw samples are in [w2-gateway-evidence.json](../../scripts/benchmarks/w2-gateway-evidence.json).
+Checkout HEAD at run: `a1feb369b9a0b2f695e2878d860968241c648970`. File hashes below identify the measured implementations. Raw samples are in [w2-gateway-evidence.json](../../scripts/benchmarks/w2-gateway-evidence.json).
 
 | Source | SHA-256 |
 |---|---|
-| `server/modules/research-core/ai-sdk-model.adapter.ts` | `ba18b2fc080ce72665e5a20983e584471bb12966bc91db44d7ddc8fd6097f84f` |
-| `server/modules/research-core/model-stream.ts` | `8071643b7e5c56d837b08b2bdc50bda6a398a52ef4b2008576661a63140a8539` |
+| `server/modules/research-core/ai-sdk-model.adapter.ts` | `745358e267e25847e0de20ee75fdffdab61e4a28a0cb8b4b5ad71f0e851f981f` |
+| `server/modules/research-core/model-stream.ts` | `d813992fcc587c6d986d44c13f9681fe1370c50971d50cc6b7d6bc424772def3` |
 | `server/modules/llm-budget/llm-budget.rules.ts` | `042cb80e6960fd070f246527ad183c95b8877df89ab059c44d8ed06392ca31a5` |
 | `server/modules/llm-budget/model-registry.ts` | `48abfd158d3a899005be69811a6bd68a9faff763e32869503c8aaae43aa764a5` |
 | `server/modules/llm-budget/prompt-prefix.ts` | `c9e8ffeb18ceb3548b0b8769fe14e73a9ae392ae0f5ef87c70a101a52ce556bb` |
