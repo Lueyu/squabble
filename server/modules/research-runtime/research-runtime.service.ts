@@ -67,9 +67,17 @@ export class ResearchRuntimeService {
   initialRequest(request: ModelStepRequest, frozenInput: unknown): ModelStepRequest {
     assertFrozenInputSnapshot(frozenInput);
     const complete = clone(request);
-    complete.messages = [...complete.messages.filter(message => message.role === 'system'),
-      { role: 'system', content: `Frozen owner input (complete holdings and cash):\n${JSON.stringify(frozenInput.payload)}` },
-      ...complete.messages.filter(message => message.role !== 'system')];
+    const frozenMessage: ModelMessage = { role: 'system',
+      content: `Frozen owner input (complete holdings and cash):\n${JSON.stringify(frozenInput.payload)}` };
+    if (complete.prefixPackingVersion === undefined) {
+      // Reconstruct f68e779 receipts byte-for-byte; never retrofit a prefix or prompt version on replay.
+      complete.messages = [frozenMessage, ...complete.messages];
+    } else if (complete.prefixPackingVersion === 'static-first@1') {
+      complete.messages = [...complete.messages.filter(message => message.role === 'system'), frozenMessage,
+        ...complete.messages.filter(message => message.role !== 'system')];
+    } else {
+      throw new Error('RUNTIME_PREFIX_PACKING_VERSION_UNSUPPORTED');
+    }
     return complete;
   }
 

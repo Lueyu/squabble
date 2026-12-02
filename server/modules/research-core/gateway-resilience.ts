@@ -20,19 +20,31 @@ export function retryDelayMs(attempt: number, retryAfterMs?: number, baseMs = 25
   return Math.max(jitter, retryAfterMs ?? 0);
 }
 
-export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepWithAbort(ms: number, signal?: AbortSignal, now = () => performance.now()): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('LLM request cancelled'));
+  if (!Number.isFinite(ms) || ms < 0) return Promise.reject(new RangeError('Invalid gateway wait'));
+  if (ms === 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
+    const deadline = now() + ms;
+    let timer: ReturnType<typeof setTimeout>;
     const abort = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       reject(signal.reason ?? new Error('LLM request cancelled'));
     };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    }, ms);
+    const schedule = () => {
+      const remaining = deadline - now();
+      if (remaining <= 0) {
+        signal?.removeEventListener('abort', abort);
+        resolve();
+      } else {
+        // Node clamps overflowing timers to 1ms. Keep the original deadline and
+        // wait in representable chunks, including after an early timer wakeup.
+        timer = setTimeout(schedule, Math.min(2_147_483_647, Math.ceil(remaining)));
+      }
+    };
     signal?.addEventListener('abort', abort, { once: true });
+    schedule();
   });
 }
 
@@ -63,7 +75,7 @@ const defaults: GatewayLimits = { concurrency: 8, burst: 20, requestsPerSecond: 
 /** Process-local provider bulkhead. Cluster-wide quotas remain the budget ledger's responsibility. */
 export class GatewayResilience {
   private readonly states = new Map<string, ProviderState>();
-  constructor(private readonly limits: GatewayLimits = defaults, private readonly now = Date.now) {}
+  constructor(private readonly limits: GatewayLimits = defaults, private readonly now = () => performance.now()) {}
 
   async acquire(provider: string, signal?: AbortSignal): Promise<{ finish(outcome: 'success' | 'failure' | 'neutral'): void }> {
     let state = this.states.get(provider);
@@ -78,7 +90,9 @@ export class GatewayResilience {
       state.tokens = Math.min(this.limits.burst, state.tokens + (now - state.refilledAt) * this.limits.requestsPerSecond / 1000);
       state.refilledAt = now;
       if (state.active < this.limits.concurrency && state.tokens >= 1) break;
-      await sleepWithAbort(Math.max(1, Math.min(50, Math.ceil((1 - state.tokens) * 1000 / this.limits.requestsPerSecond))), signal);
+      const delay = state.active >= this.limits.concurrency ? 50
+        : Math.max(1, Math.min(50, Math.ceil((1 - state.tokens) * 1000 / this.limits.requestsPerSecond)));
+      await sleepWithAbort(delay, signal, this.now);
     }
     state.active++;
     state.tokens--;

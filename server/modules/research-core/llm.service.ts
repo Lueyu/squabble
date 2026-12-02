@@ -6,11 +6,10 @@ import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { ModuleRef } from '@nestjs/core';
 import axios from 'axios';
-import { z } from 'zod';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { gatewayCancellation } from './gateway-cancellation';
 import { GatewayCircuitOpen, GatewayUnbilledTransportError, isPreConnectFailure, modelGateway, parseRetryAfterMs, retryDelayMs, sleepWithAbort, unbilledGatewayStatuses } from './gateway-resilience';
-import { decodeStructured, structuredResponseFormat, type StructuredOutput } from './structured-output';
+import { decodeStructured, structuredResponseFormat, structuredOutputInstruction, type StructuredOutput } from './structured-output';
 
 import { SettingsService } from '../settings/settings.service';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
@@ -60,7 +59,7 @@ export interface LlmCallOptions {
   /** Runs after a committed reservation, immediately before transport. Failure prevents transport and releases that reservation. */
   onDispatch?: () => Promise<void>;
   /** Private durable response receipt, before JSON validation; never a telemetry/progress payload. */
-  onResponseReceived?: (response: { content: string; totalTokens: number; usageKnown?: boolean }) => Promise<void>;
+  onResponseReceived?: (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean }) => Promise<void>;
   /** Explicit server-owned correlation; never inferred from arbitrary task identifiers. */
   telemetryContext?: { sessionId: string; revision: number; cycleId: string; memberId?: string; parentId?: string };
 }
@@ -425,9 +424,9 @@ export class LlmService {
                 },
               );
               if (response.status < 200 || response.status >= 300) {
-                const data = response.data;
-                const unbilled = !data?.choices?.length && !data?.usage
-                  && [400, 401, 403, 404, 405, 413, 422, 429, 502, 503, 504].includes(response.status);
+                const data: unknown = response.data;
+                const evidence = gatewayBodyHasInferenceEvidence(typeof data === 'string' ? data : JSON.stringify(data ?? null));
+                const unbilled = !evidence && [400, 401, 403, 404, 405, 413, 422, 429, 502, 503, 504].includes(response.status);
                 throw new ProviderHttpError(response.status, unbilled, parseRetryAfterMs(response.headers?.['retry-after']));
               }
 
@@ -506,7 +505,10 @@ export class LlmService {
           }
           captureTelemetry(this.telemetry, userId, { ...observed, status: 'completed' });
           captureTelemetry(this.telemetry, userId, { ...callSpan, completedAt, status: 'completed' });
+          if (options.shouldContinue && !await options.shouldContinue()) throw new Error('LLM request cancelled');
+          options.signal?.throwIfAborted();
           options.onExecuted?.({ provider: new URL(baseUrl).origin, model: typeof result.model === 'string' && result.model.trim() ? result.model.trim() : 'unreported', identityVerified: Boolean(typeof result.model === 'string' && result.model.trim()) });
+          options.signal?.throwIfAborted();
           return {
             content,
             promptTokens: usage.inputTokens,
@@ -590,7 +592,7 @@ export class LlmService {
     const taskId = options.taskId ?? randomUUID();
     let packed = jsonChatMessages(messages);
     const output = options.structuredOutput;
-    if (output && !output.schemaInMessages) packed = jsonChatMessages([{ role: 'system', content: `Output contract ${output.name}: ${JSON.stringify(z.toJSONSchema(output.schema, { target: 'draft-7' }))}` }, ...messages]);
+    if (output && !output.schemaInMessages) packed = jsonChatMessages([{ role: 'system', content: structuredOutputInstruction(output) }, ...messages]);
     let tokens = 0;
     let known: boolean | undefined;
     for (let repair = 0; repair <= 1; repair++) {
@@ -600,7 +602,10 @@ export class LlmService {
       known = known === false || result.usageKnown === false ? false : result.usageKnown;
       // Preserve cumulative charges when a business journal replaces its saved response with the repair.
       await options.onResponseReceived?.({ ...result, totalTokens: tokens,
+        ...(output ? { schemaName: output.name, strictJsonSchema: result.supportsJsonSchema === true } : {}),
         ...(known === undefined ? {} : { usageKnown: known }) });
+      options.signal?.throwIfAborted();
+      if (options.shouldContinue && !await options.shouldContinue()) throw new Error('LLM request cancelled');
       const startedAt = new Date().toISOString();
       const started = performance.now();
       const parsed = decodeStructured(result.content, output, result.supportsJsonSchema === true);

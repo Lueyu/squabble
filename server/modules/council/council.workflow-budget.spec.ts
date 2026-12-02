@@ -7,7 +7,7 @@ import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { CouncilService } from './council.service';
 import { LlmBudgetService } from '../llm-budget/llm-budget.service';
-import { estimateInputTokens } from '../llm-budget/llm-budget.rules';
+import { estimateInputTokens, modelInputBudget } from '../llm-budget/llm-budget.rules';
 import { jsonChatMessages, type ChatMessage, type LlmCallOptions } from '../research-core/llm.service';
 import { ResearchToolsService } from '../research-tools/research-tools.service';
 import { reviewDelivery, workflowReviewPrompt } from './council.workflow-review';
@@ -59,8 +59,9 @@ test('ordinary Chinese and English workflows with distinct observation/fetch tim
     let providerNews;
     try { providerNews = await new FinnhubEvidenceService({ getFinnhubKey: async () => 'fixture' } as never).getNews('fixture', 'AAPL'); }
     finally { globalThis.fetch = originalFetch; }
+    const configuredModel = 'gpt-4.1';
     for (const language of ['zh-CN', 'en'] as const) {
-      const owner = randomUUID(), sizes: Array<{ key: string; bytes: number }> = [];
+      const owner = randomUUID(), sizes: Array<{ key: string; tokens: number }> = [];
       await client`INSERT INTO users(id, username, password_hash) VALUES (${owner}, ${language}, 'test-only')`;
       const model = async (messages: ChatMessage[], userId: string, options: LlmCallOptions) => {
         const input = JSON.parse(messages[1].content);
@@ -73,8 +74,8 @@ test('ordinary Chinese and English workflows with distinct observation/fetch tim
           assert.ok(!input.coverage.some((item: { key: string }) => item.key === handoff.key), 'coverage does not repeat the handoff state');
         }
         const complete = jsonChatMessages(messages);
-        sizes.push({ key: `${input.task.key}:${input.submitted ? 'review' : 'work'}`, bytes: estimateInputTokens(complete) });
-        const reservation = await budget.reserve(userId, { ...options, model: 'fixture', messages: complete }, options.onDispatch);
+        sizes.push({ key: `${input.task.key}:${input.submitted ? 'review' : 'work'}`, tokens: estimateInputTokens(complete, configuredModel) });
+        const reservation = await budget.reserve(userId, { ...options, model: configuredModel, providerBaseUrl: 'https://api.openai.com/v1', messages: complete }, options.onDispatch);
         const content = response(language === 'en');
         const data = input.submitted ? Array.isArray(input.submitted)
           ? { reviews: input.submitted.map((item: { taskId: string; submittedAttemptId: string }) => ({ ...item, delivery: undefined, requirement: undefined, accepted: true, feedback: 'Source period and scope checked.' })) }
@@ -86,7 +87,13 @@ test('ordinary Chinese and English workflows with distinct observation/fetch tim
             asOf: '2026-11-03', currency: 'USD', units: 'USD million', assumptions: [], gaps: [],
             skillVersions: input.skills.map(({ id, version, hash }: { id: string; version: string; hash: string }) => ({ id, version, hash })),
             ...(input.task.key === 'valuation' ? { valuationScenario: { metric: 'earnings', multiples: { bear: 10, base: 15, bull: 20 } } } : {}) };
-        // Fixture accounting only; no provider/network requests. Reservation uses the production byte estimator and limits.
+        if (options.structuredOutput) {
+          const parsed = options.structuredOutput.schema.safeParse(JSON.parse(JSON.stringify(data)));
+          assert.ok(parsed.success, 'fixture output must satisfy the real task-specific model schema');
+          if (input.task.key === 'valuation' && !input.submitted) assert.deepEqual((parsed.data as typeof data).valuationScenario,
+            { metric: 'earnings', multiples: { bear: 10, base: 15, bull: 20 } });
+        }
+        // Fixture accounting only; the real registry tokenizer and reservation limits are used.
         await budget.settle(userId, reservation.id, { prompt_tokens: 500, completion_tokens: 800 });
         return { data, tokens: 1300 };
       };
@@ -97,6 +104,9 @@ test('ordinary Chinese and English workflows with distinct observation/fetch tim
           title: 'Reported valuation ratios', content: 'Trailing PE: 15; price/book: 2. Verify calculation periods.',
           sourceName: 'Finnhub API', sourceUrl: 'https://example.test/provider', relevanceScore: 1 }] } as never, {} as never);
       const service = new CouncilService(db, { validateConnectionIds: async () => undefined, isConfigured: async () => true,
+        getBudgetModel: async () => configuredModel,
+        getInputLimit: async (userId: string, options: LlmCallOptions) => modelInputBudget(configuredModel,
+          await budget.getSettings(userId), options.maxOutputTokens),
         chatFastJSON: model, chatSlowJSON: model } as never,
       { collectEvidence: async () => providerEvidence('AAPL') } as never,
       { getPortfolioContext: async () => ({ totalValue: 1000, holdings: [], cash: 1000 }) } as never,
@@ -113,7 +123,7 @@ test('ordinary Chinese and English workflows with distinct observation/fetch tim
         key: task.key, state: task.state, reason: task.reason, attempts: task.attempts.map(attempt => ({ kind: attempt.kind, memory: attempt.memory, error: attempt.error })) })) }));
       assert.equal(result.reports.at(-1)?.thesisCandidates, null, 'older model output remains unstructured without breaking the workflow');
       assert.equal(sizes.length, 8);
-      assert.ok(sizes.every(size => size.bytes <= 6000), JSON.stringify(sizes));
+      assert.ok(sizes.every(size => size.tokens <= 6000), JSON.stringify(sizes));
       t.diagnostic(JSON.stringify({ language, requestSizes: sizes }));
       assert.equal((await budget.getUsage(owner)).dayCalls, 8);
       const reviews = result.workflow!.tasks.flatMap(task => task.attempts).filter(attempt => attempt.kind === 'review');

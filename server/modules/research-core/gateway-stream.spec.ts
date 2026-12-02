@@ -164,3 +164,53 @@ test('external cancellation aborts a stalled SDK stream and immediately releases
   assert.equal(sends, 1);
   const next = await gateway.acquire(new URL(connection.baseUrl).origin); next.finish('neutral');
 });
+
+
+test('all SDK HTTP error statuses retain inference evidence instead of authorizing zero settlement', async () => {
+  for (const status of [400, 401, 403, 422, 429, 503]) {
+    let sends = 0;
+    const adapter = new AiSdkModelAdapter(async () => {
+      sends++;
+      return new Response(frame(chunk({ content: 'paid partial' })), { status });
+    });
+    await assert.rejects(adapter.stream(request(), connection), error => error instanceof Error && 'kind' in error && error.kind === 'transport_unknown');
+    assert.equal(sends, 1, `HTTP ${status} inference evidence cannot authorize replay or zero release`);
+  }
+});
+
+test('ordinary 503 SSE evidence never retries/falls back and stays charged', async () => {
+  const original = axios.post; let sends = 0;
+  const settlements: unknown[] = [];
+  try {
+    axios.post = (async () => { sends++; return { status: 503, data: frame(chunk({ content: 'paid SSE body' })), headers: {} }; }) as never;
+    const llm = new LlmService({ getLlmConfig: async () => ({ source: 'environment', baseUrl: 'https://nonstream-evidence.invalid/v1', apiKey: 'fake', fastModel: 'fixture', slowModel: 'fixture' }) } as never,
+      { reserve: async () => ({ id: 'fixture', maxOutputTokens: 100 }), settle: async (_o: string, _id: string, usage: unknown, failed: boolean) => { settlements.push({ usage, failed }); return {}; } } as never);
+    await assert.rejects(llm.chatFast([{ role: 'user', content: 'fixture' }], 'owner', { route: { mode: 'api' }, fallbackConnectionIds: ['other'] }));
+    assert.equal(sends, 1); assert.deepEqual(settlements, [{ usage: undefined, failed: true }]);
+  } finally { axios.post = original; }
+});
+
+test('cancellation during settlement or a private receipt prevents result delivery after the known charge', async () => {
+  const original = axios.post;
+  try {
+    for (const stage of ['settlement', 'receipt']) {
+      const abort = new AbortController(); let sends = 0, settled = 0;
+      axios.post = (async () => { sends++; return { status: 200, data: { model: 'fixture', choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } } }; }) as never;
+      const llm = new LlmService({ getLlmConfig: async () => ({ source: 'environment', baseUrl: `https://cancel-${stage}.invalid/v1`, apiKey: 'fake', fastModel: 'fixture', slowModel: 'fixture' }) } as never,
+        { reserve: async () => ({ id: 'fixture', maxOutputTokens: 100 }), settle: async () => {
+          settled++; if (stage === 'settlement') abort.abort(); return { known: true, inputTokens: 10, outputTokens: 5, chargedTokens: 15 };
+        } } as never);
+      await assert.rejects(llm.chatFastJSON([{ role: 'user', content: 'fixture' }], 'owner', { route: { mode: 'api' }, signal: abort.signal,
+        onResponseReceived: async () => { if (stage === 'receipt') abort.abort(); } }));
+      assert.equal(sends, 1); assert.equal(settled, 1, 'cancellation never rolls back or repeats the completed charge');
+    }
+  } finally { axios.post = original; }
+});
+
+test('cancellation during final public flush never returns a completed SDK result', async () => {
+  const abort = new AbortController(); let sends = 0;
+  const adapter = new AiSdkModelAdapter(async () => { sends++; return new Response(final, { headers: { 'content-type': 'text/event-stream' } }); });
+  await assert.rejects(adapter.stream(request(), connection, abort.signal, { onText: async text => text, flush: async () => { abort.abort(); } }));
+  assert.equal(sends, 1);
+});

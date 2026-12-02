@@ -72,9 +72,13 @@ async function setup(client: ReturnType<typeof postgres>) {
   const wires: Wire[] = [], quotes: string[] = [], writes: Record<string, unknown>[] = [];
   const transport = { unknownOne: false };
   const model = new ModelStepService({ getLlmConfig: async () => ({ source: 'user', apiKey: 'fake-key', baseUrl: 'https://fixture.example/v1',
-    fastModel: 'fake', slowModel: 'fake' }) }, new AiSdkModelAdapter(async (_url, init) => {
+    // Known offline tokenizer/window; transport below is always the injected fixture fetch.
+    fastModel: 'gpt-4o', slowModel: 'gpt-4o' }) }, new AiSdkModelAdapter(async (_url, init) => {
     const wire = JSON.parse(String(init?.body)) as Wire; wires.push(wire);
-    const frozen = JSON.parse(wire.messages[0].content.split('\n').slice(1).join('\n'));
+    const frozenMessage = wire.messages.find(message => message.role === 'system'
+      && message.content.startsWith('Frozen owner input'));
+    assert.ok(frozenMessage, 'the protected complete snapshot follows the static protocol/persona');
+    const frozen = JSON.parse(frozenMessage.content.split('\n').slice(1).join('\n'));
     const member = frozen.context.member.name as string;
     if (transport.unknownOne && member === 'one') throw new Error('fixture HTTP transport lost after dispatch');
     const prior = wire.messages.filter(message => message.role === 'tool');

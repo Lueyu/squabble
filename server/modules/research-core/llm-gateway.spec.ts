@@ -8,6 +8,7 @@ import { modelGateway, sleepWithAbort } from './gateway-resilience';
 import { AiSdkModelAdapter } from './ai-sdk-model.adapter';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { settleTokenUsage } from '../llm-budget/llm-budget.rules';
+import { structuredOutputInstruction } from './structured-output';
 
 const messages = [{ role: 'user' as const, content: 'Offline fixture only' }];
 let fixtureId = 0;
@@ -318,7 +319,7 @@ test('schema instructions occur once per send across prepacked/plain prompts, fa
     for (const mode of ['fallback', 'repair']) for (const prepacked of [false, true]) {
       const f = fixture(mode === 'fallback' ? 'gpt-4.1' : 'unknown-offline-model');
       const schema = z.object({ answer: z.string() });
-      const contract = JSON.stringify(z.toJSONSchema(schema, { target: 'draft-7' }));
+      const contract = structuredOutputInstruction({ name: 'decision', schema });
       let sends = 0;
       axios.defaults.adapter = async config => {
         sends++;
@@ -328,7 +329,7 @@ test('schema instructions occur once per send across prepacked/plain prompts, fa
         return mode === 'fallback' && sends === 1 ? response(config, undefined, 503)
           : response(config, mode === 'repair' && sends === 1 ? '{"answer":17}' : '{"answer":"wait"}');
       };
-      const input = prepacked ? [{ role: 'system' as const, content: `Output contract: ${contract}` }, ...messages] : messages;
+      const input = prepacked ? [{ role: 'system' as const, content: contract }, ...messages] : messages;
       const result = await f.service.chatFastJSON(input, 'owner', {
         structuredOutput: { name: 'decision', schema, schemaInMessages: prepacked, repair: true },
         retryPolicy: 'none', ...(mode === 'fallback' ? { fallbackConnectionIds: ['fallback'] } : {}),

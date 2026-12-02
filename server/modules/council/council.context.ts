@@ -1,3 +1,4 @@
+import { jsonChatMessages } from '../research-core/llm.service';
 import type { BuilderConfig } from '@shared/api.interface';
 import type { CouncilCandidate, CouncilMember, CouncilMessage } from '@shared/council.interface';
 import { stablePromptInput } from '../llm-budget/prompt-prefix';
@@ -12,7 +13,7 @@ interface ContextMessage {
   metadata?: Pick<CouncilMessage, 'questions' | 'reasoningSummary'> | null;
 }
 interface ContextInput {
-  model?: string; inputLimit?: number;
+  model?: string; inputLimit?: number; publicClaims?: CouncilMessage['claims'];
   thread?: ReturnType<typeof threadPromptContext>;
   ticker: string; candidate: CouncilCandidate | null; config: BuilderConfig; member: CouncilMember;
   turn: DialogueTurn; evidence: CouncilEvidence[]; userMessages: string[];
@@ -37,6 +38,7 @@ export function packDiscussionContext(input: ContextInput) {
     const included = new Set(evidence.map(item => item.id));
     return {
     ...(input.thread ? { thread: input.thread } : {}),
+    ...(input.publicClaims ? { publicClaims: input.publicClaims } : {}),
     ticker: input.ticker, candidate: input.candidate, phase: input.turn.phase,
     ruleOnly: isRuleCandidate(input.config, input.candidate),
     criticalEvidenceMissing: criticalEvidenceGaps(input.evidence.filter(item => included.has(item.id) || item.sourceName === 'Data Unavailable')),
@@ -60,9 +62,9 @@ export function packDiscussionContext(input: ContextInput) {
   for (const profile of profiles) {
     data = make(profile);
     // Leave space for LlmService's strict-JSON instruction and provider framing.
-    if (estimateInputTokens([{ role: 'system', content: input.systemPrompt },
-      { role: 'user', content: JSON.stringify(stablePromptInput(data)) }], input.model)
-      <= (input.inputLimit ?? modelInputBudget(input.model ?? '', DEFAULT_LLM_BUDGET)) - 64) break;
+    if (estimateInputTokens(jsonChatMessages([{ role: 'system', content: input.systemPrompt },
+      { role: 'user', content: JSON.stringify(stablePromptInput(data)) }]), input.model)
+      <= (input.inputLimit ?? modelInputBudget(input.model ?? '', DEFAULT_LLM_BUDGET))) break;
   }
   // Truly oversized latest user text still fails at the central, configurable budget gate.
   return stablePromptInput(data);

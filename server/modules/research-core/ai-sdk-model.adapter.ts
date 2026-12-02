@@ -197,9 +197,11 @@ export class AiSdkModelAdapter {
         if (part.type === 'reasoning-delta' || part.type === 'tool-call') mixedTokens = true;
       }
       const flushed = await observer?.flush?.();
+      signal?.throwIfAborted();
       timing.visible(typeof flushed === 'string' ? flushed : '');
       const [usage, calls, text, finishReason, response] = await Promise.all([
         result.usage, result.toolCalls, result.text, result.finishReason, result.response]);
+      signal?.throwIfAborted();
       const accounted = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, usage.raw);
       outputTokens = accounted.known ? accounted.outputTokens : null;
       if (usage.outputTokenDetails?.reasoningTokens || accounted.reasoningTokens) mixedTokens = true;

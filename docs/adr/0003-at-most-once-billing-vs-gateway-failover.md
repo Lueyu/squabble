@@ -146,3 +146,14 @@ count are captured from actual admission/attempts, not inferred from model outpu
 The durable model step retains one paid reservation across proven unbilled SDK
 rejections. Completed tool and model receipts are replayed locally; accepted replay
 does not regenerate, repeat a tool read or add another budget charge.
+Schema-derived prompt instructions use a compact shape rather than duplicating
+the full wire schema's metadata in the input context. The valuation task uses a
+specific schema that retains its metric/multiples for the server calculator.
+Raw team receipts record the schema name and strict-wire null mode; local
+recovery uses the same decoder, preserving the no-replay boundary across a crash.
+Old receipts without this metadata keep their existing parsing semantics.
+
+Retry-After waits retain a deadline and split durations above Node's signed
+32-bit timer range into bounded chunks. Saturated concurrency uses 50ms waits
+rather than 1ms polling when tokens are already available. Controlled-clock
+tests inspect actual scheduled delays and abort long waits without real sleeping.

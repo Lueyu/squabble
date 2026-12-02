@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { LlmBudgetService } from './llm-budget.service';
-import { DEFAULT_LLM_BUDGET } from './llm-budget.rules';
+import { DEFAULT_LLM_BUDGET, modelInputBudget } from './llm-budget.rules';
 import { RuntimeJournalService } from '../research-runtime/runtime-journal.service';
 import { RuntimeDispatchService } from '../research-runtime/runtime-dispatch.service';
 import { canonicalHash } from '../research-runtime/runtime-contract';
@@ -125,4 +125,40 @@ test('cost ceiling counts the new reservation and refuses old null-rate rows ins
   await client`insert into llm_budget_usage(owner,task_id,purpose,model,input_tokens,output_tokens,max_output_tokens,reserved_tokens,charged_tokens,status)
     values(${owner},${request.taskId},'legacy','old',10,10,10,20,20,'failed_unknown')`;
   await assert.rejects(assertModelCostCeiling(db, owner, request.taskId, '100000', frozen), /TEAM_BUDGET_BLOCKED/);
+}));
+
+
+test('disabled owner limits retain unknown-model capacity but known offline models admit the same tool-sized input', async () => fixture(async ({ budgets, owner }) => {
+  await budgets.saveSettings(owner, { ...DEFAULT_LLM_BUDGET, enabled: false });
+  const messages = [{ role: 'system', content: '企业现金流 Financial statement '.repeat(1000) }];
+  await assert.rejects(budgets.reserve(owner, { ...request, model: 'unregistered-fixture', messages }),
+    error => Boolean(error && typeof error === 'object' && 'reason' in error && error.reason === 'input_tokens'));
+  const admitted = await budgets.reserve(owner, { ...request, messages });
+  assert.ok(admitted.inputTokens < Buffer.byteLength(messages[0].content));
+  assert.equal((await budgets.getUsage(owner)).dayCalls, 1, 'only the admissible known-model request is reserved');
+}));
+
+
+test('disabled implicit output reserves low/high model capacities and retains unknown 4096 and omit-cap semantics', async () => fixture(async ({ budgets, owner }) => {
+  const disabled = { ...DEFAULT_LLM_BUDGET, enabled: false };
+  await budgets.saveSettings(owner, disabled);
+  for (const item of [
+    { model: 'doubao-pro-32k', output: 1024, context: 4096 },
+    { model: 'gpt-4.1', output: 32768, context: 1047576 },
+    { model: 'private-fixture', output: 4096, context: 8192 },
+  ]) {
+    const reserved = await budgets.reserve(owner, { ...request, taskId: item.model, model: item.model, maxOutputTokens: undefined });
+    assert.equal(reserved.maxOutputTokens, item.output);
+    assert.equal(reserved.reservedTokens, reserved.inputTokens + item.output);
+    assert.equal(reserved.omitOutputLimit, true, 'a conservative ledger reservation is not a provider wire cap');
+    assert.equal(modelInputBudget(item.model, disabled), item.context - item.output - 32);
+    const explicit = await budgets.reserve(owner, { ...request, taskId: `${item.model}-explicit`, model: item.model, maxOutputTokens: 16 });
+    assert.equal(explicit.maxOutputTokens, 16);
+    assert.equal(explicit.omitOutputLimit, false);
+    assert.equal(modelInputBudget(item.model, disabled, 16), item.context - 16 - 32);
+  }
+  await assert.rejects(budgets.reserve(owner, { ...request, model: 'doubao-pro-32k', maxOutputTokens: undefined,
+    messages: [{ role: 'user', content: 'x'.repeat(4096 - 1024 - 32) }] }),
+    error => Boolean(error && typeof error === 'object' && 'reason' in error && error.reason === 'input_tokens'),
+    'the input gate must leave room for the same full output reservation');
 }));
