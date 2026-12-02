@@ -22,11 +22,11 @@ The script writes `scripts/benchmarks/w2-gateway-evidence.json` and this report.
 
 Uses actual `AiSdkModelAdapter.generate(request, connection)` and `stream(request, connection, signal, observer)`. Both send actual HTTP requests and validate the complete returned Chinese text and final usage. The stream observer must receive nonempty text; empty role frames do not start TTFT. The gateway emits six chunks after 35 ms initial delay, with 15 ms between chunks, and finishes around 125 ms plus scheduler overhead. The old path waits for the same complete response and a real loopback GET at the next 2000 ms polling tick.
 
-This is an adapter/consumer benchmark, **not** the authenticated research controller, durable event replay, React paint, or the previous production UI. Polling is fixed to a request-aligned phase and is intentionally reproducible; random production phase can save up to one polling interval. Buffered provider TTFT stays NULL; its consumer-visible delay is reported separately. The reported adapter TPOT uses synthetic completion_tokens=12 and is only timing-plumbing evidence, not measured model throughput. Synthetic usage is never passed to the tokenizer accuracy gate.
+This is an adapter/consumer benchmark, **not** the authenticated research controller, durable event replay, React paint, or the previous production UI. Polling is fixed to a request-aligned phase and is intentionally reproducible; random production phase can save up to one polling interval. B1 starts its timing clock before SDK setup, so adapter TTFT includes that setup and is not an isolated wire-dispatch-to-first-byte measurement. Buffered adapter TTFT stays NULL; its consumer-visible delay is reported separately. The reported adapter TPOT uses synthetic completion_tokens=12 and is only timing-plumbing evidence, not measured model throughput. Synthetic usage is never passed to the tokenizer accuracy gate.
 
 5 batches × 4 pairs, alternating A/B and B/A, concurrency 1; two unreported warmups. 42 gateway POST requests verified; 0 failures. Every measurement inserted into real PG16 and then aggregated by (provider, model, mode); no JS p95 substitutes.
 
-| Mode | n | Consumer visible p50 / p95 / p99 ms | Provider TTFT p50 / p95 / p99 ms | Adapter total p50 / p95 / p99 ms | Synthetic TPOT p50 / p95 / p99 ms |
+| Mode | n | Consumer visible p50 / p95 / p99 ms | Adapter TTFT p50 / p95 / p99 ms | Adapter total p50 / p95 / p99 ms | Synthetic TPOT p50 / p95 / p99 ms |
 |---|---:|---|---|---|---|
 | poll | 20 | 2016.400 / 2025.742 / 2030.436 | unknown | 144.913 / 166.365 / 179.830 | unknown |
 | sse | 20 | 54.709 / 70.097 / 102.758 | 55.000 / 70.150 / 102.830 | 221.924 / 262.899 / 284.407 | 11.773 / 14.018 / 14.295 |
