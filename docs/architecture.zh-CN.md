@@ -65,3 +65,7 @@ Squabble 用同一套 React 客户端和 NestJS API 提供 Web 和 Electron 桌�
 ## 开发入口
 
 在仓库根目录运行 `npm run lint`、`npm run build`、`npm run test:client` 和 `npm run test:server`。用 `npm run test:architecture` 检查模块依赖方向，用 `npm run test:wiring` 检查编译后的 Nest 依赖装配。 [贡献指南](../CONTRIBUTING.md) · [文档索引](./README.md)
+
+### 第2波 Track1 预算与结算复核（2026-12-02）
+
+基于 f68e779 和本次改动核对五条流程：系统边界不变，离线模型注册表和分词由 llm-budget 负责。研究流程按实际连接、模型档位和用户限额装配静态指令、冻结事实与动态任务；缓存/推理用量经过加密回执后，用预留时冻结的费率结算。团队派发在同一事务内把新预留计入金额上限。孤儿预留仅在租约与派发状态允许时收敛，未知费用保持保守占用，不能清零或重新派发。策略执行、频道发布和真实资产账本仍沿原权限与写入入口，五张图的模块边不变。迁移69在旧72基线之后登记，旧库 adoption 必须实际执行新DDL；最终SSE/遥测DDL及门禁由集成人负责。

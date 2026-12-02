@@ -1,3 +1,4 @@
+import { stablePromptInput } from '../llm-budget/prompt-prefix';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { ModelMessage } from 'ai';
@@ -72,7 +73,7 @@ export function freezeCouncilInput(evidence: CouncilEvidence[], context: Record<
         amount: raw.amount === null || raw.amount === undefined ? null : String(raw.amount), currency: raw.currency });
     }
   }
-  const frozenContext = json(context);
+  const frozenContext = stablePromptInput(json(context));
   // The complete owner rows appear once in the protected payload, rather than twice in the prompt budget.
   if (Array.isArray(frozenContext.evidence)) frozenContext.evidence = frozenContext.evidence.map(item =>
     item?.sourceName === 'Frozen owner context' || item?.source === 'Frozen owner context'

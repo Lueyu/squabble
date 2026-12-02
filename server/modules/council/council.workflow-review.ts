@@ -16,7 +16,7 @@ export function reviewDelivery(delivery: ResearchDelivery | null) {
 }
 
 export function workflowReviewPrompt(task: ResearchTask, _attempt: ResearchTaskAttempt, batch: ResearchTask[],
-  requirements: Record<ResearchTask['key'], string>, ticker: string, language: string, steering: string[], evidence: CouncilEvidence[], moderatorInstructions = '', packingTarget = 5500) {
+  requirements: Record<ResearchTask['key'], string>, ticker: string, language: string, steering: string[], evidence: CouncilEvidence[], moderatorInstructions = '', packingTarget = 5500, model = '') {
   const submitted = batch.length ? batch : [task];
   const cited = new Set(submitted.flatMap(item => [...(item.delivery?.evidenceIds ?? []),
     ...(item.delivery?.thesisCandidates ?? []).flatMap(thesisEvidenceIds)]));
@@ -43,7 +43,7 @@ export function workflowReviewPrompt(task: ResearchTask, _attempt: ResearchTaskA
       ...(item.metadata ? { metadata: evidencePromptMetadata(item.metadata, item.sourceUrl) } : {}) })),
   };
   for (const length of [300, 150, 60]) {
-    if (estimateInputTokens(jsonChatMessages([{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(input) }])) <= packingTarget) break;
+    if (estimateInputTokens(jsonChatMessages([{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(input) }]), model) <= packingTarget) break;
     input.evidence = input.evidence.map(item => ({ ...item, content: item.content.slice(0, length) }));
   }
   // Oversized submissions/instructions still hit the user's real budget. Never silently cut the object being accepted.

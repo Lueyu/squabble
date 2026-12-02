@@ -23,6 +23,9 @@ import { ModuleRef } from '@nestjs/core';
 import axios from 'axios';
 import { SettingsService } from '../settings/settings.service';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
+import { cacheBreakpointMessages } from '../llm-budget/prompt-prefix';
+import { resolveModelCapabilities } from '../llm-budget/model-registry';
+import { modelInputBudget, usageCostUsd } from '../llm-budget/llm-budget.rules';
 import { LlmBudgetService } from '../llm-budget/llm-budget.service';
 import type { ModelRoute } from '../../../shared/model-route.interface';
 import type { LocalAgentsService } from '../local-agents/local-agents.service';
@@ -32,6 +35,8 @@ import { captureTelemetry, TelemetryCaptureService } from '../telemetry/telemetr
 import type { TelemetrySpanRecord } from '../../../shared/telemetry.interface';
 
 export interface LlmCallOptions {
+  /** Explicit opt-in for compatible gateways accepting Anthropic cache_control content parts. */
+  promptCaching?: boolean;
   /** The actual completed dispatch, after a valid non-truncated response. Never selected configuration alone. */
   onExecuted?: (execution: { provider: string; model: string; identityVerified: boolean }) => void;
   route?: ModelRoute;
@@ -88,9 +93,10 @@ export interface ChatMessage {
 
 /** Shared with request packing so the injected instruction is included in the same budget estimate. */
 export function jsonChatMessages(messages: readonly ChatMessage[]): ChatMessage[] {
-  return [...messages.filter(message => message.role === 'system'), {
-    role: 'system', content: '你必须严格按照用户要求的 JSON 格式输出，不要添加任何解释、说明或 markdown 格式。只输出合法的 JSON 字符串。',
-  }, ...messages.filter(message => message.role !== 'system')];
+  const protocol = '你必须严格按照用户要求的 JSON 格式输出，不要添加任何解释、说明或 markdown 格式。只输出合法的 JSON 字符串。';
+  const system = messages.filter(message => message.role === 'system');
+  return [{ role: 'system', content: protocol + (system.length ? '\n' + system[0].content : '') },
+    ...system.slice(1), ...messages.filter(message => message.role !== 'system')];
 }
 
 /** The raw content + token usage returned by a chat call. */
@@ -176,9 +182,15 @@ export class LlmService {
   }
 
   /** Respect explicit higher limits without changing saved settings. Unlimited billing still uses a finite context envelope. */
-  async getInputLimit(userId: string): Promise<number> {
+  async getInputLimit(userId: string, options: LlmCallOptions = {}, tier: 'fast' | 'slow' = 'slow'): Promise<number> {
     const settings = await this.budgets.getSettings(userId);
-    return settings.enabled ? settings.maxInputTokens : 6000;
+    const model = await this.getBudgetModel(userId, options, tier);
+    return modelInputBudget(model, settings, options.maxOutputTokens);
+  }
+
+  async getBudgetModel(userId: string, options: LlmCallOptions = {}, tier: 'fast' | 'slow' = 'slow'): Promise<string> {
+    const config = await this.settings.getLlmConfig(userId, options.connectionId);
+    return config ? tier === 'fast' ? config.fastModel : config.slowModel : '';
   }
 
   /** Public execution metadata only; credentials never enter reports. */
@@ -262,14 +274,15 @@ export class LlmService {
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         if (options.shouldContinue && !(await options.shouldContinue())) throw new Error('LLM request cancelled');
         // Deliberately outside the network catch: budget/DB failures must never retry or bypass accounting.
-        const reservation = await this.budgets.reserve(userId, { ...options, taskId, model, messages }, options.onDispatch);
+        const reservation = await this.budgets.reserve(userId, { ...options, taskId, model, providerBaseUrl: baseUrl, messages }, options.onDispatch);
         const span: TelemetrySpanRecord = { ...callSpan, id: `model:${reservation.id}`, parentId: callId,
           kind: 'model', name: 'model-attempt', startedAt: new Date().toISOString(), attempt: attempt + 1 };
         captureTelemetry(this.telemetry, userId, span);
         const outputLimit = reservation.omitOutputLimit ? {} : /^(?:o[1-9](?:-|$)|gpt-5(?:[.-]|$))/u.test(model)
           ? { max_completion_tokens: reservation.maxOutputTokens }
           : { max_tokens: reservation.maxOutputTokens };
-        const body = { model, messages, ...outputLimit, ...boundedDeepSeekMode(baseUrl, model) };
+        const body = { model, messages: cacheBreakpointMessages(messages, options.promptCaching === true
+          && resolveModelCapabilities(model).supportsPromptCaching), ...outputLimit, ...boundedDeepSeekMode(baseUrl, model) };
         let result: ProviderChatPayload;
         let responseCompletedAt: string;
         try {
@@ -336,8 +349,7 @@ export class LlmService {
           inputTokens: known ? usage.inputTokens : null, outputTokens: known ? usage.outputTokens : null,
           totalTokens: known ? usage.chargedTokens : null,
           estimatedCostUsd: known && reservation.estimateRates
-            ? (usage.inputTokens * reservation.estimateRates.inputUsdPerMillion
-              + usage.outputTokens * reservation.estimateRates.outputUsdPerMillion) / 1_000_000 : null };
+            ? Number(usageCostUsd(usage, reservation.estimateRates)) : null };
         // A billed but incomplete response is not a decision. Do not retry or
         // substitute hidden reasoning for final content, and keep its usage.
         if (choice?.finish_reason === 'length') {

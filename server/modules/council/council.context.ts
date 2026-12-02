@@ -1,6 +1,7 @@
 import type { BuilderConfig } from '@shared/api.interface';
 import type { CouncilCandidate, CouncilMember, CouncilMessage } from '@shared/council.interface';
-import { estimateInputTokens } from '../llm-budget/llm-budget.rules';
+import { stablePromptInput } from '../llm-budget/prompt-prefix';
+import { estimateInputTokens, modelInputBudget, DEFAULT_LLM_BUDGET } from '../llm-budget/llm-budget.rules';
 import { byteExcerpt, criticalEvidenceGaps, evidenceExcerpts, frozenOwnerEvidence, isRuleCandidate, type CouncilEvidence } from './council.rules';
 import { conversationExcerpt } from './council.dialogue';
 import type { DialogueTurn } from './council.types';
@@ -11,6 +12,7 @@ interface ContextMessage {
   metadata?: Pick<CouncilMessage, 'questions' | 'reasoningSummary'> | null;
 }
 interface ContextInput {
+  model?: string; inputLimit?: number;
   thread?: ReturnType<typeof threadPromptContext>;
   ticker: string; candidate: CouncilCandidate | null; config: BuilderConfig; member: CouncilMember;
   turn: DialogueTurn; evidence: CouncilEvidence[]; userMessages: string[];
@@ -59,8 +61,9 @@ export function packDiscussionContext(input: ContextInput) {
     data = make(profile);
     // Leave space for LlmService's strict-JSON instruction and provider framing.
     if (estimateInputTokens([{ role: 'system', content: input.systemPrompt },
-      { role: 'user', content: JSON.stringify(data) }]) <= 4900) break;
+      { role: 'user', content: JSON.stringify(stablePromptInput(data)) }], input.model)
+      <= (input.inputLimit ?? modelInputBudget(input.model ?? '', DEFAULT_LLM_BUDGET)) - 64) break;
   }
   // Truly oversized latest user text still fails at the central, configurable budget gate.
-  return data;
+  return stablePromptInput(data);
 }

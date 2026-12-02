@@ -4,15 +4,10 @@ import { councilResearchTasks } from '../../database/research-workflow.schema';
 import type { TeamDatabase } from '../../database/team-context';
 import type { TeamCostSummary } from '../../../shared/team-workspace.interface';
 export async function readTeamCommissionCost(tx: TeamDatabase, row: typeof teamCommissions.$inferSelect): Promise<TeamCostSummary> {
-    const rates = row.inputSnapshot.costRates as {
-        inputUsdPerMillion: string;
-        outputUsdPerMillion: string;
-    } | null;
     const totals = await tx.execute(sql `SELECT
-      sum(CASE WHEN u.status='completed' THEN (u.input_tokens*${rates?.inputUsdPerMillion ?? null}::numeric+u.output_tokens*${rates?.outputUsdPerMillion ?? null}::numeric)/1000000 ELSE 0 END)::text AS confirmed,
-      sum(CASE WHEN u.status IN ('reserved','failed_unknown','estimated') THEN (u.input_tokens*${rates?.inputUsdPerMillion ?? null}::numeric+
-        CASE WHEN u.status IN ('reserved','failed_unknown') THEN u.max_output_tokens ELSE u.output_tokens END*${rates?.outputUsdPerMillion ?? null}::numeric)/1000000 ELSE 0 END)::text AS reserved,
-      bool_or(${!rates}::boolean OR u.status IN ('failed_unknown','estimated')) AS unknown
+      CASE WHEN bool_or(u.status='completed' AND u.cost_usd IS NULL) THEN NULL ELSE sum(CASE WHEN u.status='completed' THEN u.cost_usd ELSE 0 END) END::text AS confirmed,
+      CASE WHEN bool_or(u.status IN ('reserved','failed_unknown','estimated') AND u.cost_usd IS NULL) THEN NULL ELSE sum(CASE WHEN u.status IN ('reserved','failed_unknown','estimated') THEN u.cost_usd ELSE 0 END) END::text AS reserved,
+      bool_or(u.cost_usd IS NULL OR u.status IN ('failed_unknown','estimated')) AS unknown
       FROM llm_budget_usage u WHERE u.owner::text=${row.ownerId} AND u.task_id=${row.rootBudgetTaskId}`);
     const tasks = row.sessionId ? await tx.select().from(councilResearchTasks).where(and(eq(councilResearchTasks.owner, row.ownerId), eq(councilResearchTasks.sessionId, row.sessionId))) : [];
     const unknownAttempts = tasks.flatMap(t => t.attempts.filter(a => a.externalUsageUnknown || a.state === 'uncertain').map(a => a.id));

@@ -127,7 +127,11 @@ export const STARTUP_MIGRATIONS = [
   '70_model_connection_tests.sql',
   '71_team_active_names.sql',
   '72_paper_order_idempotency.sql',
+  '69_llm_gateway_and_streaming.sql',
 ] as const;
+
+const LEGACY_ADOPTION_MIGRATIONS = new Set<string>(STARTUP_MIGRATIONS.slice(0,
+  STARTUP_MIGRATIONS.indexOf('72_paper_order_idempotency.sql') + 1));
 
 /** Raised when a recorded migration no longer matches the file on disk. */
 export class MigrationDriftError extends Error {
@@ -356,7 +360,7 @@ export async function runStartupMigrations(
 }
 
 /**
- * Record an existing database as fully migrated without executing anything.
+ * Adopt only the legacy baseline; apply Wave 2 DDL in the same transaction.
  *
  * The previous build replayed every file on every boot, so a populated
  * database already contains all of them. Recording the current checksums keeps
@@ -369,7 +373,9 @@ async function adoptLegacy(
   appliedBy: string | null,
   now: () => Date,
 ): Promise<MigrationResult> {
-  const adopted = migrations.map((migration) => migration.name);
+  // Legacy builds replayed only the old baseline through 72. Wave 2 was never present.
+  const adopted = migrations.filter(migration => LEGACY_ADOPTION_MIGRATIONS.has(migration.name)).map(migration => migration.name);
+  const applied: string[] = [];
   await inReservedTransaction(conn, async (tx) => {
     for (const name of LEGACY_LEDGER_ROWS) {
       await tx`
@@ -379,6 +385,10 @@ async function adoptLegacy(
       `;
     }
     for (const migration of migrations) {
+      if (!LEGACY_ADOPTION_MIGRATIONS.has(migration.name)) {
+        await tx.unsafe(migration.sql);
+        applied.push(migration.name);
+      }
       await tx`
         INSERT INTO ${tx(MIGRATION_LEDGER)} (name, checksum, applied_by, duration_ms, applied_at)
         VALUES (${migration.name}, ${migration.checksum}, ${appliedBy}, 0, ${now().toISOString()}::timestamptz)
@@ -386,5 +396,5 @@ async function adoptLegacy(
       `;
     }
   });
-  return { applied: [], adopted, skipped: [] };
+  return { applied, adopted, skipped: [] };
 }

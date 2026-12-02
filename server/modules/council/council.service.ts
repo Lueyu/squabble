@@ -1,3 +1,4 @@
+import { DEFAULT_LLM_BUDGET, modelInputBudget } from '../llm-budget/llm-budget.rules';
 import { councilReportSourceVisible } from '../../database/research-source-visibility';
 import { lockMemoryOwner } from '../research-memory/research-memory.fence';
 import { libraryEvidenceAvailable, libraryEvidenceReferences } from '../../database/data-library-visibility';
@@ -1600,7 +1601,14 @@ export class CouncilService implements OnModuleInit {
       && !(item.metadata?.cycleId === row.checkpoint?.cycleId && item.metadata?.phase === 'summary'));
     const systemPrompt = discussionPrompt(turn, row.language, !!row.candidate) + this.simplePrompt(row, turn)
       + this.skillPrompt(row) + await this.dailySummaryContext(userId,row,turn);
-    const data = packDiscussionContext({ ticker: row.ticker, candidate: row.candidate, turn,
+    const contextBudget = { connectionId: member.connectionId ?? undefined, maxOutputTokens: turn.phase === 'summary' ? 2400 : 1800 };
+    // External friends have their own transport and accounting; never resolve an API model for A2A.
+    const tier = member.model === 'slow' ? 'slow' : 'fast';
+    const model = member.executionMode === 'a2a' ? '' : await this.llm.getBudgetModel?.(userId, contextBudget, tier) ?? '';
+    const inputLimit = member.executionMode === 'a2a'
+      ? modelInputBudget('', await this.budgets?.getSettings(userId) ?? DEFAULT_LLM_BUDGET, contextBudget.maxOutputTokens)
+      : await this.llm.getInputLimit?.(userId, contextBudget, tier) ?? modelInputBudget(model, DEFAULT_LLM_BUDGET, contextBudget.maxOutputTokens);
+    const data = packDiscussionContext({ model, inputLimit, ticker: row.ticker, candidate: row.candidate, turn,
       ...(hasThreadContext(row) ? { thread: threadPromptContext(row) } : {}),
       config: row.profileSnapshot, member, evidence: row.checkpoint?.simple?.stage === 'independent'
         ? row.checkpoint.simple.commonEvidence ?? row.evidenceSnapshot : row.evidenceSnapshot, systemPrompt,
