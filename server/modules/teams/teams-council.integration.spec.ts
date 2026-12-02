@@ -52,6 +52,9 @@ function delivery(input: ProviderInput) {
     response: { thesis: 'Fictional evidence supports an observation', evidencePoints: ['Fictional evidence'],
       risks: ['Fictional uncertainty'], nextChecks: ['Review the next fixture version'] } };
 }
+// Each scenario advances several durable jobs, model callbacks and independent reviews on real PostgreSQL.
+const commissionLifecycleTimeoutMs = 120_000;
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
@@ -269,8 +272,9 @@ test('one authorized business rework is shared by the entire commission', async 
   } finally { await f.dispose(); }
 });
 
-test('known malformed JSON retains raw response and usage; targeted paid retry replaces dependent summary and preserves accepted sibling', { timeout: 30000 }, async t => {
+test('known malformed JSON retains raw response and usage; targeted paid retry replaces dependent summary and preserves accepted sibling', { timeout: commissionLifecycleTimeoutMs }, async t => {
   const retryEntered = deferred(), releaseRetry = deferred();
+  t.after(() => { retryEntered.resolve(); releaseRetry.resolve(); });
   let firstBranchCalls = 0;
   const f = await realCouncilFixture(t, async call => {
     if (call.input.task.assignment.objective === 'repaired branch' && call.phase === 'work') {
@@ -317,6 +321,7 @@ test('known malformed JSON retains raw response and usage; targeted paid retry r
     await f.commissions.control(f.owner, created.teamId, partial.id, 'recover', retry);
     await f.worker.runOnce();
     await retryEntered.promise;
+    t.signal.throwIfAborted();
     const during = await f.detail(created);
     assert.equal(findTask(during, 'summary').acceptedAttemptId, null);
     assert.equal(findTask(during, 'summary').delivery, null);
@@ -398,8 +403,9 @@ test('produced report link names accepted work/attempt and can be adopted as str
   } finally { await f.dispose(); }
 });
 
-test('a running provider with native-style unknown billing continues through the real independent review without redispatch', { timeout: 30000 }, async t => {
+test('a running provider with native-style unknown billing continues through the real independent review without redispatch', { timeout: commissionLifecycleTimeoutMs }, async t => {
   const entered = deferred(), release = deferred();
+  t.after(() => { entered.resolve(); release.resolve(); });
   const f = await realCouncilFixture(t, async call => {
     if (call.input.task.assignment.objective === 'held investigation' && call.phase === 'work') {
       entered.resolve();
@@ -415,6 +421,7 @@ test('a running provider with native-style unknown billing continues through the
     await f.worker.runOnce();
     await f.worker.runOnce();
     await entered.promise;
+    t.signal.throwIfAborted();
     const during = await f.detail(created);
     assert.ok(during.sessionId);
     assert.ok(during.cycleId);
