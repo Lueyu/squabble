@@ -213,7 +213,9 @@ test('session timeout closes an idle browser and returns a cleanup receipt', asy
       } catch (error) { reject(error); throw error; }
     });
   });
-  const f = await fixture(3, { timeoutMs: 1800 });
+  // The session deadline includes real Chromium startup. Leave enough room for
+  // startup so this exercises idle expiry rather than setup cancellation.
+  const f = await fixture(3, { timeoutMs: 15_000 });
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   try {
     const opened = await f.session.open(binding);
@@ -236,7 +238,9 @@ test('session timeout closes an idle browser and returns a cleanup receipt', asy
       new Promise<never>((_resolve, reject) => {
         watchdog = setTimeout(() => reject(new Error(
           `Idle dispose incomplete: browserClosed=${browserClosed}, proxyClosed=${proxyClosed}, connected=${browser.isConnected()}`,
-        )), 20_000);
+        // Playwright close also waits for process exit and profile removal;
+        // Windows can complete those after the browser has disconnected.
+        )), 60_000);
       }),
     ]);
     // Let dispose record its receipt after both observed promises settle.
