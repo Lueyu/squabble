@@ -4,6 +4,7 @@ import { createServer } from 'node:https';
 import { connect, type AddressInfo } from 'node:net';
 import { createHash, X509Certificate } from 'node:crypto';
 import { chromium, type Browser } from 'playwright-core';
+import { BrowserEgressProxy } from './browser-egress';
 import { BrowserResearchSession, type BrowserResearchAuthority, type BrowserResearchDependencies } from './browser-research-session';
 
 // Fictional TLS identity is scoped to the injected test launcher by its exact SPKI.
@@ -199,20 +200,56 @@ test('real screenshot reaches the artifact boundary as bounded PNG and late sour
   } finally { await f.cleanup(); }
 });
 
-test('session timeout closes an idle browser and returns a cleanup receipt', async () => {
+test('session timeout closes an idle browser and returns a cleanup receipt', async t => {
+  let browserClosed = false;
+  let proxyClosed = false;
+  const proxyClose = BrowserEgressProxy.prototype.close;
+  const proxyCompletion = new Promise<void>((resolve, reject) => {
+    t.mock.method(BrowserEgressProxy.prototype, 'close', async function (this: BrowserEgressProxy) {
+      try {
+        await proxyClose.call(this);
+        proxyClosed = true;
+        resolve();
+      } catch (error) { reject(error); throw error; }
+    });
+  });
   const f = await fixture(3, { timeoutMs: 1800 });
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   try {
     const opened = await f.session.open(binding);
-    // Chromium can disconnect before its process and proxy have finished closing.
-    // Wait for natural cleanup, separately from the unchanged 1800ms session expiry.
-    const deadline = performance.now() + 20_000;
-    while (!f.session.receipts(binding.owner).length && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    const browser = f.browser();
+    assert.ok(browser);
+    const browserClose = browser.close.bind(browser);
+    const browserCompletion = new Promise<void>((resolve, reject) => {
+      t.mock.method(browser, 'close', async () => {
+        try {
+          await browserClose();
+          browserClosed = true;
+          resolve();
+        } catch (error) { reject(error); throw error; }
+      });
+    });
+    // Observe the actual natural dispose operations, without initiating cleanup.
+    // Disconnection alone does not prove Chromium's close promise has settled.
+    await Promise.race([
+      Promise.all([browserCompletion, proxyCompletion]),
+      new Promise<never>((_resolve, reject) => {
+        watchdog = setTimeout(() => reject(new Error(
+          `Idle dispose incomplete: browserClosed=${browserClosed}, proxyClosed=${proxyClosed}, connected=${browser.isConnected()}`,
+        )), 20_000);
+      }),
+    ]);
+    // Let dispose record its receipt after both observed promises settle.
+    await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(f.session.receipts(binding.owner).at(-1)?.reason, 'timeout', 'Idle cleanup must finish and record its timeout receipt');
-    assert.equal(f.browser()?.isConnected(), false);
+    assert.equal(browser.isConnected(), false);
     await assert.rejects(f.session.act(binding, opened.sessionId, { action: 'read' }), /BROWSER_SESSION_NOT_FOUND/u);
     assert.equal(f.session.receipts(binding.owner).at(-1)?.reason, 'timeout');
     assert.deepEqual(f.session.receipts('other-owner'), []);
-  } finally { await f.cleanup(); }
+  } finally {
+    if (watchdog) clearTimeout(watchdog);
+    await f.cleanup();
+  }
 });
 
 
