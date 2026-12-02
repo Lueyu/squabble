@@ -109,6 +109,9 @@ export function createLangfuseExporter(env: NodeJS.ProcessEnv = process.env, tra
         'squabble.run_id': record.runId, 'squabble.span_id': record.id, 'squabble.status': record.status,
         'squabble.attempt': record.attempt, 'squabble.scene': record.scene,
       };
+      if (record.promptVersion) attributes['squabble.prompt.version'] = record.promptVersion;
+      if (record.ttftMs != null) attributes['squabble.ttft_ms'] = record.ttftMs;
+      if (record.cachedInputTokens != null) attributes['gen_ai.usage.cache_read.input_tokens'] = record.cachedInputTokens;
       if (record.model) attributes['langfuse.observation.model.name'] = record.model;
       if (record.provider) attributes['gen_ai.provider.name'] = record.provider;
       if (record.agentId) attributes['squabble.agent_id'] = record.agentId;

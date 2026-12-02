@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { registeredPrompt, registeredWorkflowPrompt } from '../research-core/prompt-registry';
 import { CouncilRuntimeGuard, readCouncilGuardSnapshot, selectCouncilGuardDependencies, councilGuardIds, storedGuardSelection, storedGuardSnapshot } from './council-runtime-guard';
+import { CouncilStreamService } from './council-stream.service';
+import { stablePromptInput } from '../llm-budget/prompt-prefix';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { ModelMessage } from 'ai';
@@ -55,7 +57,10 @@ export async function verifyFrozenCouncilDatasets(db: PostgresJsDatabase, owner:
 }
 
 const legacyReceiptUsage = z.object({ inputTokens: z.number().int().nonnegative().nullable(),
-  outputTokens: z.number().int().nonnegative().nullable(), totalTokens: z.number().int().nonnegative().nullable() });
+  outputTokens: z.number().int().nonnegative().nullable(), totalTokens: z.number().int().nonnegative().nullable(),
+  cachedInputTokens: z.number().int().nonnegative().nullable().optional(),
+  reasoningTokens: z.number().int().nonnegative().nullable().optional(),
+  cacheCreationInputTokens: z.number().int().nonnegative().nullable().optional() });
 type Session = typeof councilSessions.$inferSelect & { memberAttempt?: MemberAttempt };
 export class ResearchRuntimeSuspended extends Error {
   constructor(
@@ -88,7 +93,7 @@ export function freezeCouncilInput(evidence: CouncilEvidence[], context: Record<
         amount: raw.amount === null || raw.amount === undefined ? null : String(raw.amount), currency: raw.currency });
     }
   }
-  const frozenContext = json(context);
+  const frozenContext = stablePromptInput(json(context));
   // The complete owner rows appear once in the protected payload, rather than twice in the prompt budget.
   if (Array.isArray(frozenContext.evidence)) frozenContext.evidence = frozenContext.evidence.map(item =>
     item?.sourceName === 'Frozen owner context' || item?.source === 'Frozen owner context'
@@ -122,7 +127,7 @@ export class CouncilToolRuntimeService {
       if (!step.budgetId) continue;
       const usage = response && typeof response === 'object' && 'usage' in response ? response.usage : null;
       const parsed = legacyReceiptUsage.safeParse(usage);
-      await this.dispatch.settle(owner, step.budgetId, parsed.success ? { inputTokens: parsed.data.inputTokens, outputTokens: parsed.data.outputTokens, totalTokens: parsed.data.totalTokens } : null);
+      await this.dispatch.settle(owner, step.budgetId, parsed.success ? { ...parsed.data, inputTokens: parsed.data.inputTokens, outputTokens: parsed.data.outputTokens, totalTokens: parsed.data.totalTokens } : null);
       settledReceipts++;
     }
     throw new ConflictException({ code: 'RUNTIME_LEGACY_AUTHORITY_REAUTH_REQUIRED', runId: run.id, settledReceipts,
@@ -320,6 +325,7 @@ export class CouncilToolRuntimeService {
         messages: [...input.prompt.filter(message => message.role === 'system'), { role: 'user',
           content: 'Use the complete immutable research context in the protected frozen-input message. Return only the requested final contribution JSON after any required tool calls.' }] };
       request.promptVersion = registeredPrompt('council.discussion').promptVersion;
+      request.promptPrefixVersion = 1;
       const sourceVersionKeys = `{${sourceVersions.map(item => item.sourceVersionId).join(',')}}`;
       const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
         WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
@@ -555,6 +561,7 @@ export class CouncilToolRuntimeService {
     const runtime = new ResearchRuntimeService(this.journal, this.model, this.invocations, ports);
     let result: Awaited<ReturnType<ResearchRuntimeService['execute']>>;
     try { result = await runtime.execute({ owner, runId: run.id, modelRequest: request, scope,
+      streamObserver: new CouncilStreamService(this.db).observer(owner, row.id, row.revision, member.id, () => verify(undefined, false)),
       validateFinal: async text => {
         await verify(undefined, true);
         const [current] = await this.db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner), eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
@@ -698,6 +705,7 @@ export class CouncilToolRuntimeService {
         ],
       };
       request.promptVersion = registeredWorkflowPrompt(task.key).promptVersion;
+      request.promptPrefixVersion = 1;
       const sourceVersionKeys = `{${sourceVersions.map(item => item.sourceVersionId).join(',')}}`;
       const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
         WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
@@ -938,6 +946,7 @@ export class CouncilToolRuntimeService {
     try {
       result = await runtime.execute({
         owner, runId: run.id, modelRequest: request, scope,
+      streamObserver: new CouncilStreamService(this.db).observer(owner, row.id, row.revision, member.id, () => verify(undefined, false)),
         validateFinal: async text => {
           await verify(undefined, true);
           const [current] = await this.db.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),

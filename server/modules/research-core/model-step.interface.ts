@@ -6,6 +6,8 @@ import type { RuntimeToolCall } from '../../../shared/research-runtime.interface
 export interface ModelStepRequest {
   promptVersion?: string;
   promptVersions?: string[];
+  /** Packing contract is explicit so already-saved stamped requests retain their original order. */
+  promptPrefixVersion?: 1;
   owner: string;
   connectionId: string;
   connectionRevision: number;
@@ -20,6 +22,8 @@ export interface ModelStepRequest {
   toolChoice?: 'auto' | 'none';
   /** Only an explicitly configured connection capability may select this protocol. */
   jsonActionMode?: boolean;
+  /** Explicit compatible-gateway hint only; this adapter still uses OpenAI chat completions. */
+  promptCaching?: boolean;
 }
 export type ModelStepTransportErrorKind =
   | 'pre_execution_rejected'
@@ -53,6 +57,9 @@ export interface ModelStepUsage {
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
+  cachedInputTokens?: number | null;
+  reasoningTokens?: number | null;
+  cacheCreationInputTokens?: number | null;
 }
 export interface ModelStepResult {
   text: string;
@@ -60,8 +67,29 @@ export interface ModelStepResult {
   finishReason: string;
   usage: ModelStepUsage | null;
   providerRequestId: string | null;
+  reportedModel?: string;
 }
 export interface ModelStepConnection { baseUrl: string; apiKey: string }
+/** Volatile instrumentation must never enter the durable request hash. */
+export interface StepObservation {
+  stepId: string;
+  identity: Pick<import('../../../shared/research-runtime.interface').RuntimeIdentity, 'sessionId' | 'revision' | 'taskId' | 'attemptId' | 'cycleId' | 'memberId'>;
+  guardMs: number;
+  assembleMs: number;
+  promptVersion?: string;
+}
 export interface ModelStepPort {
-  generate(request: ModelStepRequest, signal?: AbortSignal): Promise<ModelStepResult>;
+  stream?(request: ModelStepRequest, signal?: AbortSignal, observer?: ModelStreamObserver): Promise<ModelStepResult>;
+  generate(request: ModelStepRequest, signal?: AbortSignal, context?: StepObservation): Promise<ModelStepResult>;
+}
+
+export interface ModelStreamObserver {
+  context?: StepObservation;
+  /** Opt in only when provider output tokens count exclusively the public visible text. */
+  outputTokenBasis?: 'visible_text';
+  /** Returns the publicly projected text. Returning void records no visible text. */
+  onText?(text: string): Promise<string | void>;
+  flush?(): Promise<string | void>;
+  reset?(): Promise<void>;
+  onTiming?(timing: import('./model-stream').StreamTiming): void;
 }

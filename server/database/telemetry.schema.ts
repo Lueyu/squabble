@@ -1,4 +1,4 @@
-import { index, integer, numeric, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
+import { doublePrecision, index, integer, numeric, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
 import type { TelemetryKind, TelemetryStatus } from '../../shared/telemetry.interface';
 
 /** Metadata only: prompts, outputs and credentials have no storage column here. */
@@ -14,6 +14,9 @@ export const telemetrySpans = pgTable('telemetry_spans', {
   startedAt: timestamp('started_at', { withTimezone: true, mode: 'date' }).notNull(),
   completedAt: timestamp('completed_at', { withTimezone: true, mode: 'date' }), durationMs: integer('duration_ms'),
   inputTokens: integer('input_tokens'), outputTokens: integer('output_tokens'), totalTokens: integer('total_tokens'),
+  queueMs: doublePrecision('queue_ms'), guardMs: doublePrecision('guard_ms'), assembleMs: doublePrecision('assemble_ms'),
+  ttftMs: doublePrecision('ttft_ms'), tpotMs: doublePrecision('tpot_ms'), totalMs: doublePrecision('total_ms'),
+  cachedInputTokens: integer('cached_input_tokens'), retryCount: integer('retry_count'), promptVersion: text('prompt_version'),
   estimatedCostUsd: numeric('estimated_cost_usd'), errorCode: text('error_code'), attempt: integer('attempt').notNull().default(1), traceId: text('trace_id'),
 }, table => [primaryKey({ columns: [table.owner, table.id] }), index('telemetry_spans_owner_date_idx').on(table.owner, table.startedAt),
   index('telemetry_spans_owner_run_idx').on(table.owner, table.runId),

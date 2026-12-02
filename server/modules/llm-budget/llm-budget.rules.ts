@@ -3,7 +3,7 @@
  *
  * 职责边界：
  *  - normalizeBudgetSettings：整体替换式校验预算设置（未知字段/越界/不一致直接拒绝）。
- *  - estimateInputTokens：按 UTF-8 字节数保守估算输入 token。
+ *  - estimateInputTokens：按模型离线 BPE 分词；未知模型保守估算输入 token。
  *  - settleTokenUsage：按 provider 回报结算真实用量，无效回报回退为预留估算。
  *  - BudgetExceededException：限额被超出时的 HTTP 429 异常（reason/taskId 随响应返回）。
  * 上下游：
@@ -14,6 +14,9 @@
  *  - 有效用量回报：prompt_tokens>0、completion_tokens≥0，且 total ≥ prompt+completion；超出部分按输出计费。
  */
 import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
+import { getEncoding } from 'js-tiktoken';
+import { resolveModelCapabilities } from './model-registry';
+import type { ModelPricing } from '../../../shared/model-registry.interface';
 import type { LlmBudgetSettings } from '@shared/council.interface';
 
 /** 默认预算：日 6 万 / 月 60 万 / 单任务 2.4 万 token；输入 ≤6000、输出 ≤1000；单任务 ≤8 次、日 ≤30 次。 */
@@ -70,6 +73,9 @@ export interface SettledTokenUsage {
   outputTokens: number;
   chargedTokens: number;
   known: boolean;
+  cachedInputTokens?: number;
+  reasoningTokens?: number;
+  cacheCreationInputTokens?: number;
 }
 
 /** 采用整体替换式校验，避免把拼错的限额字段当作未使用属性默默接受。 */
@@ -131,7 +137,7 @@ export function normalizeBudgetSettings(value: unknown): LlmBudgetSettings {
 }
 
 /** 对未知的 provider 分词器，按 UTF-8 字节数做保守估算（+32 基数、每条消息 +16）。 */
-export function estimateInputTokens(messages: readonly BudgetMessage[]): number {
+export function estimateInputTokens(messages: readonly BudgetMessage[], model = ''): number {
   if (
     !Array.isArray(messages) ||
     !messages.length ||
@@ -144,7 +150,11 @@ export function estimateInputTokens(messages: readonly BudgetMessage[]): number 
   ) {
     throw new BadRequestException('Invalid chat messages');
   }
-  return Buffer.byteLength(JSON.stringify(messages), 'utf8') + 32 + messages.length * 16;
+  if (resolveModelCapabilities(model).estimationMode === 'heuristic') {
+    return Buffer.byteLength(JSON.stringify(messages), 'utf8') + 32 + messages.length * 16;
+  }
+  return 3 + messages.reduce((total, message) => total + 3
+    + countTextTokens(message.role, model) + countTextTokens(message.content, model), 0);
 }
 
 /** 按 provider 回报结算用量；回报无效（缺失/为 0/自相矛盾）时回退为预留估算（known=false）。 */
@@ -156,7 +166,13 @@ export function settleTokenUsage(reservation: TokenReservation, usage: unknown):
     known: false,
   };
   if (!usage || typeof usage !== 'object') return unknownUsage;
-  const data = usage as Record<string, unknown>;
+  const data = { ...usage } as Record<string, unknown>;
+  // Anthropic input_tokens excludes cache reads and cache writes; OpenAI includes them.
+  if (data.prompt_tokens === undefined && typeof data.input_tokens === 'number') {
+    data.prompt_tokens = data.input_tokens + (typeof data.cache_read_input_tokens === 'number' ? data.cache_read_input_tokens : 0)
+      + (typeof data.cache_creation_input_tokens === 'number' ? data.cache_creation_input_tokens : 0);
+    data.completion_tokens = data.output_tokens;
+  }
   const valid = (value: unknown): value is number =>
     typeof value === 'number' &&
     Number.isSafeInteger(value) &&
@@ -173,11 +189,70 @@ export function settleTokenUsage(reservation: TokenReservation, usage: unknown):
   )
     return unknownUsage;
   const total = data.total_tokens === undefined ? sum : (data.total_tokens as number);
+  const promptDetails = data.prompt_tokens_details as { cached_tokens?: unknown } | undefined;
+  const completionDetails = data.completion_tokens_details as { reasoning_tokens?: unknown } | undefined;
+  const cached = promptDetails?.cached_tokens ?? data.cache_read_input_tokens ?? data.prompt_cache_hit_tokens ?? 0;
+  const reasoning = completionDetails?.reasoning_tokens ?? 0;
+  const cacheCreation = data.cache_creation_input_tokens ?? 0;
+  if (!valid(cacheCreation) || cacheCreation + (valid(cached) ? cached : 0) > data.prompt_tokens) return unknownUsage;
+  if (!valid(cached) || cached > data.prompt_tokens || !valid(reasoning) || reasoning > total - data.prompt_tokens) return unknownUsage;
   // total 超出 prompt+completion 的部分（例如推理 token）按输出计费。
   return {
     inputTokens: data.prompt_tokens,
     outputTokens: total - data.prompt_tokens,
     chargedTokens: total,
+    ...(promptDetails?.cached_tokens !== undefined || data.cache_read_input_tokens !== undefined || data.prompt_cache_hit_tokens !== undefined ? { cachedInputTokens: cached } : {}),
+    ...(completionDetails?.reasoning_tokens !== undefined ? { reasoningTokens: reasoning } : {}),
+    ...(data.cache_creation_input_tokens !== undefined ? { cacheCreationInputTokens: cacheCreation } : {}),
     known: true,
   };
+}
+
+const encodings = new Map<string, ReturnType<typeof getEncoding>>();
+/** Bundled BPE ranks: encoding never downloads data at runtime. */
+export function countTextTokens(text: string, model = ''): number {
+  const { tokenizer } = resolveModelCapabilities(model);
+  if (tokenizer === 'heuristic') return Buffer.byteLength(text, 'utf8');
+  let encoding = encodings.get(tokenizer);
+  if (!encoding) { encoding = getEncoding(tokenizer); encodings.set(tokenizer, encoding); }
+  return encoding.encode(text, [], []).length;
+}
+
+export function modelInputBudget(model: string, settings: Pick<LlmBudgetSettings,
+  'enabled' | 'maxInputTokens' | 'maxOutputTokens'>, outputTokens = settings.maxOutputTokens): number {
+  const capabilities = resolveModelCapabilities(model);
+  const output = Math.min(outputTokens, capabilities.maxOutputTokens,
+    settings.enabled ? settings.maxOutputTokens : capabilities.maxOutputTokens);
+  return Math.max(0, Math.min(capabilities.contextWindow - output - 32,
+    settings.enabled ? settings.maxInputTokens : capabilities.contextWindow));
+}
+
+export function resolveModelPricing(model: string, settings: Pick<LlmBudgetSettings,
+  'inputUsdPerMillion' | 'outputUsdPerMillion'>, providerBaseUrl?: string): ModelPricing | null {
+  let trusted = providerBaseUrl === undefined;
+  if (providerBaseUrl) {
+    try {
+      const url = new URL(providerBaseUrl);
+      trusted = url.protocol === 'https:' && !url.username && !url.password
+        && (url.hostname === 'api.openai.com' && /^(?:gpt-|o[0-9])/u.test(model)
+          || url.hostname === 'api.anthropic.com' && model.startsWith('claude-')
+          || url.hostname === 'api.deepseek.com' && model.startsWith('deepseek-'))
+        && (!url.port || url.port === '443');
+    } catch { trusted = false; }
+  }
+  const defaults = trusted ? resolveModelCapabilities(model).pricing : null;
+  const input = settings.inputUsdPerMillion ?? defaults?.inputUsdPerMillion;
+  const output = settings.outputUsdPerMillion ?? defaults?.outputUsdPerMillion;
+  if (input === undefined || output === undefined) return null;
+  return { inputUsdPerMillion: input, outputUsdPerMillion: output,
+    cachedInputUsdPerMillion: settings.inputUsdPerMillion !== null ? input
+      : defaults?.cachedInputUsdPerMillion ?? input };
+}
+
+export function usageCostUsd(usage: SettledTokenUsage, rates: ModelPricing | null): string | null {
+  // Cache writes can carry a provider-specific premium absent from this three-rate contract.
+  if (!rates || (usage.cacheCreationInputTokens ?? 0) > 0) return null;
+  const cached = Math.min(usage.inputTokens, usage.cachedInputTokens ?? 0);
+  return (((usage.inputTokens - cached) * rates.inputUsdPerMillion
+    + cached * rates.cachedInputUsdPerMillion + usage.outputTokens * rates.outputUsdPerMillion) / 1_000_000).toFixed(8);
 }

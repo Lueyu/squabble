@@ -52,6 +52,12 @@ All APIs derive the owner from authenticated server context. Run detail and feed
 
 所有查询、关联和反馈写入都需要所属用户范围；已删除来源不能通过运行分析重新查看。反馈是用户评审数据，不是执行授权。观测数据不会启用策略、写入真实账本或修改研究结论。外部 Langfuse 的保留与删除需由部署者管理。
 
+## Gateway measurements
+
+`GET /api/telemetry/gateway?from=YYYY-MM-DD&to=YYYY-MM-DD` returns one group per observed provider and model. The endpoint applies the same owner and source-deletion rules as trace reads. PostgreSQL computes continuous p50, p95 and p99 directly over the selected period. Each stage has its own sample count. A buffered response contributes to total duration and leaves time to first visible text unknown. In a streamed structured response only public text can establish this timestamp. Output decoding time per token requires a known visible-output denominator. Schema checks count completed validation observations, including failed ones.
+
+Migration 69 adds nullable observations for queue wait, guard checks, message assembly, first visible text, per-token time and total elapsed time. Historical spans keep missing measurements. Capture records duration and first-chunk histograms in seconds and token usage in tokens through the OpenTelemetry metrics API when a meter provider is installed. The legacy overview aggregates projected research runs and historical agent receipts separately from gateway attempts.
+
 ## Development and verification · 开发验证
 
 Migration52 adds operational spans and feedback; fresh schema and startup migration registration must remain aligned. Run:

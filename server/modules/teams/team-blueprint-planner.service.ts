@@ -9,6 +9,7 @@ import { parseTeam, requestKeySchema, revisionSchema, teamError } from './team-c
 import { semanticSchema, validateTeamGraph } from './team-graph';
 import { TeamWorkPlanPreviewService } from './team-work-plan-preview.service';
 import {
+  candidateBlueprintSchema,
   buildBlueprintPlannerMessages,
   buildBlueprintRepairMessages,
   buildDeterministicFallbackBlueprint,
@@ -45,7 +46,7 @@ export class TeamBlueprintPlannerService {
     private readonly llm: LlmService,
   ) {}
 
-  async propose(owner: string, id: string, input: unknown): Promise<TeamWorkPlanProposeResult> {
+  async propose(owner: string, id: string, input: unknown, signal?: AbortSignal): Promise<TeamWorkPlanProposeResult> {
     const request = parseTeam(workPlanProposeInputSchema, input);
     await this.store.team(this.store.db, owner, id);
     const [draft] = await this.store.db.select().from(teamDrafts).where(eq(teamDrafts.teamId, id));
@@ -84,8 +85,10 @@ export class TeamBlueprintPlannerService {
         taskId,
         promptVersion: registeredPrompt('teams.blueprint-planner').promptVersion,
         purpose: 'team-blueprint-planner',
+        structuredOutput: { name: 'team_blueprint', schema: candidateBlueprintSchema },
         maxOutputTokens: 1600,
         retryPolicy: 'none',
+        signal,
       });
       const initialRaw = initialResp.data;
       const firstEval = evaluateCandidateBlueprint(baseConfig, initialRaw, compileContext);
@@ -110,8 +113,10 @@ export class TeamBlueprintPlannerService {
         taskId,
         promptVersion: registeredPrompt('teams.blueprint-repair').promptVersion,
         purpose: 'team-blueprint-planner-repair',
+        structuredOutput: { name: 'team_blueprint', schema: candidateBlueprintSchema },
         maxOutputTokens: 1600,
         retryPolicy: 'none',
+        signal,
       });
       const repairedEval = evaluateCandidateBlueprint(baseConfig, repairedResp.data, compileContext);
       if (repairedEval.ok && repairedEval.blueprint) {
@@ -131,6 +136,7 @@ export class TeamBlueprintPlannerService {
       repairDiagnostics = secondDiagnostics;
       fallbackReason = `COMPILER_REJECTED:${secondDiagnostics[0]?.code ?? 'TEAM_PLAN_INVALID'}`;
     } catch (error) {
+      signal?.throwIfAborted();
       const code = error instanceof Error ? error.message.slice(0, 120) : 'PLANNER_UNAVAILABLE';
       fallbackReason = `MODEL_UNAVAILABLE:${code}`;
     }

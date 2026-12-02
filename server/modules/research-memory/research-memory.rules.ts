@@ -1,3 +1,5 @@
+import { modelInputBudget, DEFAULT_LLM_BUDGET, countTextTokens } from '../llm-budget/llm-budget.rules';
+import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { BadRequestException } from '@nestjs/common';
 import type { Market } from '@shared/api.interface';
 import type { ResearchMemoryPreferences, ResearchMemoryRecall, ResearchMemoryRecallItem } from '@shared/research-memory.interface';
@@ -24,11 +26,11 @@ export function canonicalMemorySymbol(ticker: string, market: Market | undefined
   return { market: 'US', ticker: resolved.displaySymbol };
 }
 
-export const MEMORY_CONTEXT_LIMIT = 6000;
+export const MEMORY_CONTEXT_LIMIT = modelInputBudget('', DEFAULT_LLM_BUDGET);
 export function normalizedTopic(topic?: string): string { return (topic?.trim().toLowerCase() || 'general').slice(0, 120); }
 
 export function rankMemoryRecall(items: ResearchMemoryRecallItem[], topic: string,
-  preferences: ResearchMemoryPreferences): ResearchMemoryRecall {
+  preferences: ResearchMemoryPreferences, packing: { model: string; inputLimit: number } = { model: '', inputLimit: MEMORY_CONTEXT_LIMIT }): ResearchMemoryRecall {
   if (!preferences.recallEnabled) return { items: [], context: '', preferences };
   const scores = new Map(items.map(item => [item, memoryRelevance(item, topic) + (topic && item.topic === normalizedTopic(topic) ? 100 : 0)]));
   const anchors = items.filter(item => scores.get(item)! > 0);
@@ -46,7 +48,10 @@ export function rankMemoryRecall(items: ResearchMemoryRecallItem[], topic: strin
   const pool = boundedMemoryPins(sorted.flatMap(item => [item, ...sorted.filter(peer => links.get(item)?.includes(peer))]));
   const represented = new Set(pool.filter(item => item.kind === 'thesis' && item.content && item.status).map(item => item.memoryId));
   const selected = pool.filter(item => item.kind !== 'history' || !represented.has(item.memoryId));
-  return { items: selected, context: packMemoryContext(selected, MEMORY_CONTEXT_LIMIT).context, preferences,
+  return { items: selected, context: packMemoryContext(selected, packing.inputLimit, {
+    basis: resolveModelCapabilities(packing.model).estimationMode === 'tokenizer' ? 'exact' : 'conservative-utf8',
+    count: text => countTextTokens(text, packing.model),
+  }).context, preferences,
     requested: pool.map(memoryReference), omissions: pool.filter(item => !selected.includes(item)).map(item => ({
       ...memoryReference(item), reason: 'redundant-history' as const })) };
 }

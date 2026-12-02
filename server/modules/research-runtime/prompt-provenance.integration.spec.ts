@@ -44,7 +44,7 @@ test('real journal persists the exact sent template stamps, including final conv
     const result = await runtime.execute({ owner, runId: run.id,
       scope: { owner, runId: run.id, sessionId, revision: 1, leaseToken: '', allowedInstrumentIds: [],
         allowedAccountIds: [], allowedDataClasses: ['public'], sourceVersions: [], permissionRevision: 1 },
-      modelRequest: { owner, connectionId: '', connectionRevision: 1, model: 'fixture', promptVersion: primary.promptVersion,
+      modelRequest: { owner, connectionId: '', connectionRevision: 1, model: 'fixture', promptVersion: primary.promptVersion, promptPrefixVersion: 1,
         messages: [{ role: 'system', content: primary.template }],
         catalog: { catalogVersionId: 'fixture', schemaHash: 'a'.repeat(64), descriptors: [], connectionRevisions: {}, aliases: {} } },
       validateFinal: async () => { if (++validations === 1) throw new Error('FIXTURE_REPAIR'); },
@@ -57,10 +57,27 @@ test('real journal persists the exact sent template stamps, including final conv
       assert.deepEqual(request, requests[index]);
       assert.equal(step.requestHash, canonicalHash(request));
     }
+    assert.equal(requests[0].messages[0].content, primary.template, 'Versioned requests retain the stable system prefix');
     assert.equal(requests[0].promptVersion, primary.promptVersion);
     assert.equal(requests[1].promptVersion, registeredPrompt('runtime.final-convergence').promptVersion);
     assert.deepEqual(requests[1].promptVersions, [primary.promptVersion]);
   } finally {
     await client.end(); await admin.unsafe(`DROP SCHEMA ${namespace} CASCADE`); await admin.end();
+  }
+});
+
+test('old stamped and unstamped packing retains the original frozen-first request hash', () => {
+  const runtime = new ResearchRuntimeService(undefined, undefined, undefined);
+  const payload = { holdings: [], cash: [], sourcePayloads: [], context: {} };
+  const frozen = { version: 1, payload, payloadHash: canonicalHash(payload), datasets: [], datasetVersionIds: [] };
+  const primary = registeredPrompt('council.discussion');
+  for (const stamp of [undefined, primary.promptVersion]) {
+    const request: ModelStepRequest = { owner: 'fixture', connectionId: '', connectionRevision: 1, model: 'fixture',
+      ...(stamp ? { promptVersion: stamp } : {}), messages: [{ role: 'system', content: 'Stable system' }, { role: 'user', content: 'User' }],
+      catalog: { catalogVersionId: 'fixture', schemaHash: 'a'.repeat(64), descriptors: [], connectionRevisions: {}, aliases: {} } };
+    const packed = runtime.initialRequest(request, frozen);
+    if (!stamp) delete packed.promptVersion;
+    const historical = { ...request, messages: [{ role: 'system', content: `Frozen owner input (complete holdings and cash):\n${JSON.stringify(payload)}` }, ...request.messages] };
+    assert.equal(canonicalHash(packed), canonicalHash(historical));
   }
 });

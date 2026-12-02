@@ -2,7 +2,8 @@ import { registeredPrompt } from '../research-core/prompt-registry';
 import { summarizeCouncilHistory, type HistoryMessage } from './council-history';
 import type { BuilderConfig } from '@shared/api.interface';
 import type { CouncilCandidate, CouncilMember, CouncilMessage } from '@shared/council.interface';
-import { DEFAULT_LLM_BUDGET, estimateInputTokens } from '../llm-budget/llm-budget.rules';
+import { stablePromptInput } from '../llm-budget/prompt-prefix';
+import { estimateInputTokens, modelInputBudget, DEFAULT_LLM_BUDGET } from '../llm-budget/llm-budget.rules';
 import { byteExcerpt, criticalEvidenceGaps, evidenceExcerpts, frozenOwnerEvidence, isRuleCandidate, type CouncilEvidence } from './council.rules';
 import type { DialogueTurn } from './council.types';
 import type { threadPromptContext } from './council.thread';
@@ -14,6 +15,7 @@ interface ContextMessage {
 interface ContextInput {
   historyMessages?: HistoryMessage[];
   inputTokenLimit?: number; countInputTokens?: typeof estimateInputTokens;
+  model?: string; inputLimit?: number;
   thread?: ReturnType<typeof threadPromptContext>;
   ticker: string; candidate: CouncilCandidate | null; config: BuilderConfig; member: CouncilMember;
   turn: DialogueTurn; evidence: CouncilEvidence[]; userMessages: string[]; userMessageIds?: string[];
@@ -22,13 +24,12 @@ interface ContextInput {
 
 /** Latest user text is never silently truncated; older context is explicitly excerpted. */
 export function packDiscussionContext(input: ContextInput) {
-  const inputLimit = input.inputTokenLimit ?? DEFAULT_LLM_BUDGET.maxInputTokens;
+  const inputLimit = input.inputLimit ?? input.inputTokenLimit ?? modelInputBudget(input.model ?? '', DEFAULT_LLM_BUDGET);
   const count = input.countInputTokens ?? estimateInputTokens;
-  const requestTokens = (data: unknown) => count([
-    { role: 'system', content: input.systemPrompt },
-    { role: 'system', content: registeredPrompt('llm.json-protocol').template },
-    { role: 'user', content: JSON.stringify(data) },
-  ]);
+  const requestTokens = (data: object) => count([
+    { role: 'system', content: `${registeredPrompt('llm.json-protocol').template}\n${input.systemPrompt}` },
+    { role: 'user', content: JSON.stringify(stablePromptInput(data)) },
+  ], input.model);
   const frozenIds = new Set(frozenOwnerEvidence(input.evidence).map(item => item.id));
   const profiles = [
     { evidence: 2100, history: 3, custom: 360, personality: 120, gaps: 160 },
@@ -67,7 +68,7 @@ export function packDiscussionContext(input: ContextInput) {
       ...input.currentDiscussion.map(message => ({ ...message, evidenceIds: message.metadata?.evidenceIds })),
     ], [input.config.customPrompt], {
       maxTokens: Math.max(0, inputLimit - requestTokens(base)),
-      countTokens: text => count([{ role: 'user', content: text }]),
+      countTokens: text => count([{ role: 'user', content: text }], input.model),
     }, limits.history);
 
     return { ...base, history };
@@ -78,5 +79,5 @@ export function packDiscussionContext(input: ContextInput) {
     if (requestTokens(data) <= inputLimit) break;
   }
   // Truly oversized latest user text still fails at the central, configurable budget gate.
-  return data;
+  return stablePromptInput(data);
 }

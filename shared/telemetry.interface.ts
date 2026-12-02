@@ -28,7 +28,34 @@ export interface TelemetryRun extends Pick<TelemetryDimensions, 'teamId' | 'team
   estimatedCostUsd: number | null; usageKnown: boolean; eventsTruncated: boolean;
   accepted: boolean | null; reportVersionId: string | null; adopted: boolean | null; traceId: string | null;
 }
-export interface TelemetrySpan extends TelemetryDimensions {
+/** Durations in milliseconds. Absent or null means the stage was not observed. */
+export interface GatewayMeasurements {
+  queueMs?: number | null;
+  guardMs?: number | null;
+  assembleMs?: number | null;
+  ttftMs?: number | null;
+  tpotMs?: number | null;
+  totalMs?: number | null;
+  cachedInputTokens?: number | null;
+  retryCount?: number | null;
+  promptVersion?: string | null;
+}
+export interface GatewayQuantiles {
+  count: number;
+  p50: number | null;
+  p95: number | null;
+  p99: number | null;
+}
+export interface GatewayModelMetrics {
+  provider: string | null;
+  model: string | null;
+  attempts: number;
+  schemaChecks: number;
+  invalidJson: number;
+  invalidJsonRate: number | null;
+  stages: Record<'queue' | 'guard' | 'assemble' | 'ttft' | 'tpot' | 'total', GatewayQuantiles>;
+}
+export interface TelemetrySpan extends TelemetryDimensions, GatewayMeasurements {
   /** One measured review may cover multiple exact workflow receipts; it is still counted once. */
   relatedWorkRefs?: Array<{ workKey: string; attemptId: string }>;
   id: string; parentId: string | null; kind: TelemetryKind; name: string; status: TelemetryStatus;

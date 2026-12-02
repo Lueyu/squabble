@@ -243,3 +243,15 @@ quality claim or silently enable a provider to make a demonstration work.
 可按需连接云服务。组件未准备显示具体原因。部署时共同备份数据库、加密密钥、内部
 服务密钥、沙箱/本地 Agent 回执和产物目录；
 真实 OCR、付费供应商联调和研究质量须分别验收，不能用离线夹具结果替代。
+
+## Wave 2 model budgets and cached usage
+
+`llm-budget/model-registry.ts` exports `resolveModelCapabilities(model)`. Known OpenAI models use bundled `js-tiktoken` BPE without runtime downloads. Other families and unknown names retain explicitly heuristic conservative UTF-8 estimates; no provider-measured accuracy is claimed. Council and workflow packing use the actual connection/tier and the minimum of model context space and enabled user input limits. Memory packing uses the same model counter and preserves indivisible facts.
+
+Tariffs are a separate exact SKU/date allowlist. A matching family prefix is never enough to price a request. At dispatch, default tariffs additionally require a matching official HTTPS provider; private/unknown endpoints need explicit user rates or remain unknown. Explicit input/output overrides, including zero, take precedence; an input override also replaces the cached-input tariff conservatively. Reservation-time tariffs and eight-decimal USD estimates are persisted. Current settings cannot reprice old rows. Cached input is discounted once; reasoning already included in completion/total is not charged twice. Team and personal summaries read persisted costs; a legacy NULL cost blocks a finite monetary ceiling instead of disappearing from SUM.
+
+Messages put protocol/persona before frozen snapshots, followed by task IDs/history/feedback. `promptCaching` is an explicit compatible-gateway hint on LlmCallOptions/ModelStepRequest; it does not enable the native Anthropic Messages API. OpenAI/DeepSeek automatic prefix caching needs no hint. Response parsing accepts OpenAI cache/reasoning details and Anthropic cache-read/input counts; absent usage stays unknown. Cache-write token counts remain in the private receipt; their provider-specific write premium is not in the three-rate contract, so those costs stay NULL. Encrypted runtime response receipts preserve details for crash recovery before settlement.
+
+`reconcileOrphanReservations(owner)` takes runtime-owner then budget-owner locks. It changes only linked terminal reservations with no active lease or other pending dispatch and no saved response, retaining charged tokens and cost. An unresolved expired send remains reserved; explicit close-unknown can converge it to failed_unknown, never zero. Unlinked legacy reservations require authoritative recovery. `RuntimeRecoveryService.closeUnknown` invokes reconciliation after durable closure.
+
+Migration69 adds billing, telemetry and SSE structures and is registered after the existing migration72 baseline. Fresh schema includes its complete DDL. Empty-ledger legacy installs adopt only the old baseline and execute new DDL transactionally; a failure rolls back both adoption and DDL. Replay uses checksums and does not rerun migration69. Integration owns the final Wave2 DDL and gate seal.

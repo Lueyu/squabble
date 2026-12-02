@@ -37,7 +37,7 @@ import { councilResearchTasks } from '../../../server/database/research-workflow
 import { modelConnections } from '../../../server/database/model-connections.schema';
 import type { CouncilMember } from '../../../shared/council.interface';
 import type { CouncilEvidence } from '../../../server/modules/council/council.rules';
-import type { ModelStepRequest, ModelStepResult } from '../../../server/modules/research-core/model-step.interface';
+import type { ModelStepRequest, ModelStepResult, ModelStepUsage } from '../../../server/modules/research-core/model-step.interface';
 import type { ResearchTask, ResearchTaskAttempt } from '../../../shared/research-workflow.interface';
 import type { AgentToolScope, AgentToolDescriptor } from '../../../shared/agent-tooling.interface';
 
@@ -147,15 +147,18 @@ export interface GuardEvent { step: number; stage: string; origin: 'loop' | 'hea
 
 /** Six real loop steps, five bounded unknown-tool feedback responses and a final saved result; no transport. */
 export async function prepareGuardRun(f: FullGuardFixture, version: ProductionVersion, path: 'chat' | 'workflow',
-  options: { sharedRow?: typeof councilSessions.$inferSelect; member?: CouncilMember; members?: CouncilMember[]; position?: number; beforeModel?: (call: number) => Promise<void> } = {}) {
+  options: { sharedRow?: typeof councilSessions.$inferSelect; member?: CouncilMember; members?: CouncilMember[]; position?: number; beforeModel?: (call: number) => Promise<void>; receiptUsage?: ModelStepUsage } = {}) {
   let modelCalls = 0;
   class OfflineAdapter extends AiSdkModelAdapter {
+    async stream(request: ModelStepRequest): Promise<ModelStepResult> {
+      return this.generate(request);
+    }
     async generate(_request: ModelStepRequest): Promise<ModelStepResult> {
       if (modelCalls >= 6) throw new Error('LEGACY_REPLAY_MODEL_SEND_FORBIDDEN');
       const final = ++modelCalls === 6;
       await options.beforeModel?.(modelCalls);
       return { text: final ? '{}' : '', toolCalls: final ? [] : [{ id: `feedback-${modelCalls}`, toolId: 'unknown-fixture-tool', arguments: {} }],
-        finishReason: final ? 'stop' : 'tool-calls', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, providerRequestId: `offline-${modelCalls}` };
+        finishReason: final ? 'stop' : 'tool-calls', usage: options.receiptUsage ?? { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, providerRequestId: `offline-${modelCalls}` };
     }
   }
   const model = new ModelStepService(f.settings, new OfflineAdapter());
@@ -279,13 +282,13 @@ export async function traceGuardRun(f: FullGuardFixture, version: ProductionVers
 }
 
 /** Real f68e779-produced encrypted requests and hashes are replayed by the b4 Council/runtime paths. */
-export async function runLegacyReplayCheck() {
+export async function runLegacyReplayCheck(receiptUsage?: ModelStepUsage) {
   const versions = loadGuardVersions();
   try {
     return await withFullGuardFixture(async f => {
       const proofs = [];
       for (const path of ['chat', 'workflow'] as const) {
-        const prepared = await prepareGuardRun(f, versions.before, path);
+        const prepared = await prepareGuardRun(f, versions.before, path, { receiptUsage });
         const original = await prepared.invoke();
         const saved = await prepared.journal.read(f.owner, original.runId);
         assert.equal(saved.state, 'accepted');
@@ -304,7 +307,7 @@ export async function runLegacyReplayCheck() {
         await f.client`UPDATE agent_runtime_steps SET state='parse_failed' WHERE id=${saved.steps.at(-1)!.id}`;
         const reservation = saved.steps.find(step => step.budgetId)?.budgetId;
         assert.ok(reservation);
-        await f.client`UPDATE llm_budget_usage SET status='reserved',charged_tokens=0,settled_at=NULL WHERE id=${reservation}`;
+        await f.client`UPDATE llm_budget_usage SET status='reserved',charged_tokens=0,settled_at=NULL,input_rate=2,cached_input_rate=0.5,output_rate=4 WHERE id=${reservation}`;
         // Intervening revoke/re-enable must never be treated as continuous authorization.
         await f.client`UPDATE data_library_sources SET enabled=false,revision=revision+1 WHERE id=${f.sourceId}`;
         await f.client`UPDATE data_library_sources SET enabled=true,revision=revision+1 WHERE id=${f.sourceId}`;
@@ -316,8 +319,14 @@ export async function runLegacyReplayCheck() {
           return typeof body === 'object' && 'code' in body && body.code === 'RUNTIME_LEGACY_AUTHORITY_REAUTH_REQUIRED';
         };
         await assert.rejects(prepared.replay(versions.after), reauthorizationRequired);
-        const [reconciled] = await f.client`SELECT status,charged_tokens FROM llm_budget_usage WHERE id=${reservation}`;
-        assert.equal(reconciled.status, 'completed'); assert.equal(reconciled.charged_tokens, 2);
+        const [reconciled] = await f.client`SELECT status,charged_tokens,cached_input_tokens,reasoning_tokens,cost_usd FROM llm_budget_usage WHERE id=${reservation}`;
+        assert.equal(reconciled.status, 'completed');
+        const usage = receiptUsage ?? { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+        assert.equal(reconciled.charged_tokens, usage.totalTokens);
+        assert.equal(reconciled.cached_input_tokens, usage.cachedInputTokens ?? 0);
+        assert.equal(reconciled.reasoning_tokens, usage.reasoningTokens ?? 0);
+        if (usage.cacheCreationInputTokens) assert.equal(reconciled.cost_usd, null, 'Cache-write rate is unknown');
+        else assert.equal(Number(reconciled.cost_usd), ((usage.inputTokens! - (usage.cachedInputTokens ?? 0)) * 2 + (usage.cachedInputTokens ?? 0) * 0.5 + usage.outputTokens! * 4) / 1e6);
         assert.equal(prepared.validationCallbacks(), validationsBefore, 'No domain publication callback may run');
         assert.equal(prepared.modelCalls(), callsBefore);
         // Offline-only replay consumes old responses. All new transport/approval ports fail closed.

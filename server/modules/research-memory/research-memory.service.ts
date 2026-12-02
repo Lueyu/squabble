@@ -5,7 +5,7 @@ import { recordTeamThesisVersionLink } from '../../database/team-execution-links
 import { assertReportVersionSources } from '../../database/report-source-fence';
 import { councilReportSourceVisible } from '../../database/research-source-visibility';
 import { libraryEvidenceAvailable, libraryEvidenceReferences } from '../../database/data-library-visibility';
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException, Optional } from '@nestjs/common';
 import { and, count, desc, eq, inArray, isNull, lte, or } from 'drizzle-orm';
 import { DRIZZLE_DATABASE, type PostgresJsDatabase } from '../../common/platform';
 import { QuoteService } from '../quote/quote.service';
@@ -14,6 +14,9 @@ import { researchMemories, researchMemoryPreferences, researchTheses, researchTh
 import type { ArchiveResearchReport, MemoryCitation, MemoryFlag, MemoryOmission, MemoryReference, ResearchMemoryItem, ResearchMemoryList,
   ResearchMemoryPreferences, ResearchMemoryQuery, ResearchMemoryRecall, ResearchMemoryRecallItem,
   ResearchThesis, ResearchThesisVersion, ThesisContent, UpdateResearchThesis, ResearchEvidenceGraph, ResearchEvidenceRecord } from '@shared/research-memory.interface';
+import { LlmBudgetService } from '../llm-budget/llm-budget.service';
+import { SettingsService } from '../settings/settings.service';
+import { modelInputBudget } from '../llm-budget/llm-budget.rules';
 import { canonicalMemorySymbol, normalizedTopic, rankMemoryRecall } from './research-memory.rules';
 import { memoryIdSchema, memoryPreferencesSchema, memoryQuerySchema, memoryUpdateSchema, memoryInventoryQuerySchema,
   thesisCandidateSchema, thesisDeleteSchema, thesisUpdateSchema } from './research-memory.requests';
@@ -51,7 +54,15 @@ async function eligibleWindow<Row, Item>(limit: number, fetch: (offset: number) 
 
 @Injectable()
 export class ResearchMemoryService {
-  constructor(@Inject(DRIZZLE_DATABASE) private readonly db: MemoryDatabase, private readonly quotes: QuoteService) {}
+  constructor(@Inject(DRIZZLE_DATABASE) private readonly db: MemoryDatabase, private readonly quotes: QuoteService,
+    @Optional() private readonly budgets?: LlmBudgetService, @Optional() private readonly settings?: SettingsService) {}
+
+  private async memoryPacking(owner: string) {
+    if (!this.budgets || !this.settings) return undefined;
+    const [budget, config] = await Promise.all([this.budgets.getSettings(owner), this.settings.getLlmConfig(owner)]);
+    const model = config?.slowModel ?? '';
+    return { model, inputLimit: modelInputBudget(model, budget) };
+  }
 
   async getPreferences(owner: string): Promise<ResearchMemoryPreferences> {
     this.owner(owner);
@@ -412,7 +423,7 @@ export class ResearchMemoryService {
         items.push(this.thesisRecallItem(thesis, query.asOf));
       }
     }
-    return { ...rankMemoryRecall(await filterTeamMemory(this.db, owner, items, teamContext), query.query ?? query.topic ?? '', preferences), ...(query.asOf ? { asOf: query.asOf } : {}) };
+    return { ...rankMemoryRecall(await filterTeamMemory(this.db, owner, items, teamContext), query.query ?? query.topic ?? '', preferences, await this.memoryPacking(owner)), ...(query.asOf ? { asOf: query.asOf } : {}) };
   }
   /** A checkpoint pins IDs/versions, never authority. Resolve owner and live source for every prompt. */
   async refreshRecall(owner: string, frozen: ResearchMemoryRecall, query?: ResearchMemoryQuery & { enabled?: boolean }, teamContext?: TeamExecutionContext): Promise<ResearchMemoryRecall> {
@@ -466,7 +477,7 @@ export class ResearchMemoryService {
       } catch (error) { if (!(error instanceof NotFoundException)) throw error; }
       omissions.push({ ...memoryReference(item), reason, ...(currentVersion ? { currentVersion } : {}) });
     }
-    const ranked = rankMemoryRecall(await filterTeamMemory(this.db, owner, items, teamContext), query?.query ?? query?.topic ?? '', preferences);
+    const ranked = rankMemoryRecall(await filterTeamMemory(this.db, owner, items, teamContext), query?.query ?? query?.topic ?? '', preferences, await this.memoryPacking(owner));
     return { ...ranked, requested, omissions: [...omissions, ...redundant, ...(ranked.omissions ?? [])], ...(cutoff ? { asOf: cutoff } : {}) };
   }
 

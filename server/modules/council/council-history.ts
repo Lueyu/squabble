@@ -37,7 +37,7 @@ function factSubject(content: string): string | null {
     const globalChinese = /^(?:请|将|请将|把|现在|更新|调整|修改|已确认|确认|设定|设置|组合|整体|总)?(?:仓位|持仓)(?:上限|比例上限|限制|不超过)(?:为|是|从|改为|调整为|更新为|改成|不超过|设为|设置为|至|到|和|、|\s|[0-9.,%％。！!：:])+$/u.test(content);
     const grammar = new Set(['maximum', 'minimum', 'position', 'positions', 'allocation', 'is', 'was', 'now', 'change', 'the',
       'to', 'limit', 'cap', 'portfolio', 'all', 'for', 'my', 'our', 'from', 'revised', 'update', 'set', 'at', 'a', 'an', 'of', 'percent', 'percentage']);
-    const english = content.match(/[A-Za-z][A-Za-z-]*/gu) ?? [];
+    const english: string[] = content.match(/[A-Za-z][A-Za-z-]*/gu) ?? [];
     const globalEnglish = !/\p{Script=Han}/u.test(content) && english.length > 0 && english.every(word => grammar.has(word.toLowerCase()));
     // A lowercase ticker or an unrecognized named Chinese scope is not evidence of a portfolio-wide limit.
     if (!globalChinese && !globalEnglish) return null;

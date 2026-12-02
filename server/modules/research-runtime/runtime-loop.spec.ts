@@ -575,3 +575,103 @@ test('large multi-step tool history is compacted deterministically before beginS
   const replayed = await runtime.execute({ ...f, modelRequest: f.request });
   assert.equal(replayed.status, 'accepted');
 }));
+
+
+test('an available streaming port does not opt nonstream callers into streaming', async () => fixture(async f => {
+  let generates = 0, streams = 0;
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async () => { generates++; return result('ordinary final'); },
+    stream: async () => { streams++; return result('unexpected stream'); },
+  }, f.invocations, f.ports);
+  const output = await runtime.execute({ owner: f.owner, runId: f.runId, modelRequest: f.request, scope: f.scope, validateFinal: f.validateFinal });
+  assert.equal(output.status, 'accepted'); assert.equal(generates, 1); assert.equal(streams, 0);
+}));
+
+test('a broken observed stream settles conservatively and durable replay never redispatches it', async () => fixture(async f => {
+  let sends = 0;
+  const settlements: unknown[] = [];
+  f.ports.dispatch.settle = async (_owner, _budgetId, usage, failed) => { settlements.push({ usage, failed }); };
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async () => { throw new Error('nonstream forbidden'); },
+    stream: async (_request, _signal, observer) => {
+      sends++; await observer?.onText?.('public partial'); throw new Error('fixture connection reset');
+    },
+  }, f.invocations, f.ports);
+  const input = { owner: f.owner, runId: f.runId, modelRequest: f.request, scope: f.scope,
+    streamObserver: { onText: async (text: string) => text }, validateFinal: f.validateFinal };
+  assert.equal((await runtime.execute(input)).status, 'provider_unknown');
+  assert.deepEqual(settlements, [{ usage: null, failed: true }]);
+  assert.equal((await runtime.execute(input)).status, 'provider_unknown'); assert.equal(sends, 1);
+}));
+
+test('stopping a stalled observed stream aborts its transport and never retries', async () => fixture(async f => {
+  let sends = 0, observedAbort = false;
+  const settlements: unknown[] = [];
+  f.ports.dispatch.settle = async (_owner, _budgetId, usage, failed) => { settlements.push({ usage, failed }); };
+  const runtime = new ResearchRuntimeService(f.journal, {
+    generate: async () => { throw new Error('nonstream forbidden'); },
+    stream: async (_request, signal) => {
+      sends++;
+      setTimeout(() => { void f.journal.cancel(f.owner, f.runId); }, 10);
+      return new Promise((_resolve, reject) => {
+        signal!.addEventListener('abort', () => { observedAbort = true; reject(new Error('fixture aborted')); }, { once: true });
+      });
+    },
+  }, f.invocations, f.ports);
+  const output = await runtime.execute({ owner: f.owner, runId: f.runId, modelRequest: f.request, scope: f.scope,
+    streamObserver: { onText: async text => text }, validateFinal: f.validateFinal });
+  assert.equal(output.status, 'provider_unknown'); assert.equal(observedAbort, true); assert.equal(sends, 1);
+  assert.deepEqual(settlements, [{ usage: null, failed: true }]);
+}));
+
+
+test('integrated streaming gateway journals tools and all cache usage once across safe retry and accepted replay', async () => fixture(async f => {
+  await f.client`insert into users(id,username,password_hash) values(${f.owner},${f.owner.slice(0, 20)},'fixture')`;
+  const db = drizzle(f.client), budget = new LlmBudgetService(db), dispatch = new RuntimeDispatchService(budget, db);
+  const settled: Array<Parameters<RuntimeDispatchService['settle']>[2]> = [];
+  f.ports.dispatch = { reserve: async (tx, input) => {
+    const reservation = await budget.reserve(f.owner, { taskId: f.runId, purpose: 'streamed-runtime', model: input.model,
+      providerBaseUrl: 'https://api.openai.com/v1', dispatchKey: input.dispatchKey, requestHash: input.requestHash,
+      messages: [{ role: 'user', content: JSON.stringify(input.request) }], maxOutputTokens: 100 }, undefined, tx);
+    return { budgetId: reservation.id };
+  }, settle: async (owner, id, usage, failed) => { settled.push(usage); await dispatch.settle(owner, id, usage, failed); } };
+  let sends = 0, toolReads = 0;
+  const timings: Array<import('../research-core/model-stream').StreamTiming> = [];
+  f.ports.tools.invoke = async () => { toolReads++; return { status: 'succeeded', data: { evidence: 'saved fixture read' } }; };
+  const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+  const adapter = new AiSdkModelAdapter(async () => {
+    sends++;
+    if (sends === 1) return new Response('busy', { status: 503 });
+    const toolStep = sends === 2;
+    const delta = toolStep ? { tool_calls: [{ index: 0, id: 'streamed-tool', type: 'function', function: { name: 'lookup', arguments: '{"ticker":"US:EXAMPLE"}' } }] }
+      : { content: 'accepted-streamed-final' };
+    return new Response(frame({ id: 'receipt-' + sends, model: 'gpt-4.1', created: 1, choices: [{ index: 0, delta, finish_reason: toolStep ? 'tool_calls' : 'stop' }] })
+      + frame({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25,
+        prompt_tokens_details: { cached_tokens: 6 }, cache_creation_input_tokens: 4, completion_tokens_details: { reasoning_tokens: 2 } } })
+      + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  }, { retryBaseDelayMs: 0 });
+  const model = new ModelStepService({ getLlmConfig: async () => ({ source: 'user', baseUrl: 'https://api.openai.com/v1',
+    fastModel: 'gpt-4.1', slowModel: 'gpt-4.1', apiKey: 'fake-only' }) }, adapter);
+  Object.assign(f.request, await model.resolve(f.owner, 'model', 'fast'), { promptCaching: true });
+  const runtime = new ResearchRuntimeService(f.journal, model, f.invocations, f.ports);
+  const input = { ...f, modelRequest: f.request, streamObserver: { onText: async (text: string) => text, onTiming: (value: import('../research-core/model-stream').StreamTiming) => { timings.push(value); } } };
+  assert.equal((await runtime.execute(input)).text, 'accepted-streamed-final');
+  assert.equal(sends, 3); assert.equal(toolReads, 1); assert.equal(timings[0].retryCount, 1); assert.equal(timings[1].retryCount, 0);
+  const rows = await f.client`select status,cached_input_tokens,reasoning_tokens,cost_usd from llm_budget_usage where owner=${f.owner}`;
+  assert.equal(rows.length, 2, 'safe transport retry does not reserve a second paid inference');
+  for (const row of rows) {
+    assert.equal(row.status, 'completed'); assert.equal(row.cached_input_tokens, 6);
+    assert.equal(row.reasoning_tokens, 2); assert.equal(row.cost_usd, null, 'unconfigured cache-write tariff is honestly unknown');
+  }
+  assert.equal(settled.length, 2);
+  assert.ok(settled.every(usage => usage?.cacheCreationInputTokens === 4), 'cache-write usage reaches the budget settlement contract');
+  const run = await f.journal.read(f.owner, f.runId);
+  for (const step of run.steps) {
+    const receipt = await f.journal.response(f.owner, f.runId, step.id) as ModelStepResult;
+    assert.equal(receipt.usage.cacheCreationInputTokens, 4, 'encrypted receipt preserves cache-write count for reconciliation');
+  }
+  assert.equal((await budget.getUsage(f.owner)).reservedTokens, 0);
+  assert.equal((await runtime.execute(input)).text, 'accepted-streamed-final');
+  assert.equal(sends, 3); assert.equal(toolReads, 1);
+  assert.equal((await f.client`select id from llm_budget_usage where owner=${f.owner}`).length, 2);
+}));

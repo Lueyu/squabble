@@ -25,7 +25,7 @@ test('a parallel workflow sibling completing and advancing shared progress does 
       const a = await prepareGuardRun(f, versions.after, 'workflow', { members, member: members[0], position: 0, sharedRow: b.row });
       const pendingB = b.invoke().then(value => ({ value, error: null }), (error: unknown) => ({ value: null, error }));
       try {
-        assert.equal(await Promise.race([firstModelStarted.then(() => true), pendingB.then(() => false)]), true);
+        assert.equal(await Promise.race([firstModelStarted.then(() => true), pendingB.then(result => { if (result.error) throw result.error; return false; })]), true);
         const completedA = await a.invoke();
         assert.equal((await a.journal.read(f.owner, completedA.runId)).state, 'accepted');
         await f.db.update(councilResearchTasks).set({ state: 'accepted', acceptedAttemptId: a.attempt.id,

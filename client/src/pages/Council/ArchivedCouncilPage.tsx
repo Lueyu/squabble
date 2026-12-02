@@ -1,3 +1,4 @@
+import { useResearchStream } from '@/features/research-workspace/use-research-stream';
 import { useEffect, useRef, useState } from 'react';
 import { ResearchToolActivity } from '@/features/research-workspace/ResearchToolActivity';
 import { Link,useSearchParams } from 'react-router-dom';
@@ -56,8 +57,9 @@ export default function ArchivedCouncilPage({readOnly=false,embeddedSessionId,wo
   const sendLock = useRef(false); const recoveryLock = useRef(false); const followLatest = useRef(true);
   const originalRequest = useRef(0);
   const sessions = useQuery({ queryKey: ['research-conversations'], queryFn: fetchResearchConversations, refetchInterval: 15_000 });
-  const query = useQuery({ queryKey: ['research-conversation', id], queryFn: () => fetchResearchConversation(id!), enabled: Boolean(id), refetchInterval: q => q.state.data?.status === 'running' || q.state.data?.initializing ? 2000 : 10_000 });
+  const query = useQuery({ queryKey: ['research-conversation', id], queryFn: () => fetchResearchConversation(id!), enabled: Boolean(id), refetchInterval: false });
   const session = query.data;
+  const previews = useResearchStream(id, Boolean(session?.status === 'running' || session?.initializing));
   const skillCatalog = useQuery({ queryKey: ['research-skills'], queryFn: fetchResearchSkills, enabled: Boolean(workspace), staleTime: 300_000 });
   const selectedSkillId = workspace?.skillId === undefined ? session?.skills?.at(-1)?.id : workspace.skillId;
   const selectedSkill = skillCatalog.data?.find(skill => skill.id === selectedSkillId);
@@ -75,7 +77,7 @@ export default function ArchivedCouncilPage({readOnly=false,embeddedSessionId,wo
     if (!element) return;
     if (followLatest.current) { element.scrollTop = element.scrollHeight; setNewMessages(false); }
     else setNewMessages(true);
-  }, [session?.messages.length, session?.reports.length, timeline?.cursor]);
+  }, [session?.messages.length, session?.reports.length, timeline?.cursor, previews]);
   const submit = async (message: string, override?: ResearchContext) => {
     if (readOnly && !workspace?.request.submission || pending || sendLock.current) return false;
     const command = workspace ? message.trim().match(/^\/(\S+)(?:\s|$)/u)?.[1] : undefined;
@@ -185,7 +187,11 @@ export default function ArchivedCouncilPage({readOnly=false,embeddedSessionId,wo
         executor={session.actualExecutors?.find(item => item.memberId === (entry.message?.memberId??entry.task?.memberId))} onQuestion={text => void submit(text)} onReply={setReply} />
         {entry.message&&!['user','system'].includes(entry.message.role)&&(session.stage!=='independent'||entry.message.revision<session.revision)&&<Button size="sm" variant="ghost" className="ml-12 mt-1" onClick={()=>setStrategySource({kind:'message',messageId:entry.message!.id})}>{zh?'加入投资策略':'Add to investment strategy'}</Button>}
         {entry.message?.role === 'user' && <div className="mt-1 flex justify-end"><DropdownMenu><DropdownMenuTrigger asChild><Button className="size-7 text-muted-foreground" size="icon" variant="ghost" aria-label={zh ? '这条消息的更多操作' : 'More actions for this message'}><Ellipsis size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={pending} onSelect={() => void updateAuxiliary('constraint', entry.message!.content)}>{zh ? '提议为 AI 账户限制' : 'Propose as an AI account restriction'}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>}</div>)}
-      {session && <ResearchToolActivity session={session} readOnly={readOnly} />}
+      {session?.status === 'running' && Object.entries(previews).map(([streamId, item]) => <section key={streamId} className="rounded-xl border p-4" aria-live="polite">
+        <p className="text-xs text-muted-foreground">{zh ? '正在生成 · 未经核验的预览' : 'Generating · Unverified preview'}</p>
+        <p className="whitespace-pre-wrap">{item.text}</p>
+      </section>)}
+      {session && <ResearchToolActivity session={session} readOnly={readOnly} streaming />}
       {proposal && <ConstraintProposalCard proposal={proposal} onClose={() => setProposal(null)} />}
       {session?.stage === 'independent' && session.memberStates?.some(item => item.resultAcceptance === 'accepted') && session.memberStates.some(item => ['queued', 'running', 'unknown'].includes(item.status)) && <p className="rounded-xl bg-primary/5 p-3 text-xs text-muted-foreground">{zh ? '初步观点，其他股友尚未完成；大家仍在独立研究。' : 'Preliminary views: other members have not finished their independent research.'}</p>}
       {!readOnly && session && <CouncilRecoveryCard session={session} onRecover={(memberId, action) => void recover(memberId, action)} onOriginal={memberId => void showOriginal(memberId)} pending={pending} />}

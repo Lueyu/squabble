@@ -20,3 +20,12 @@ test('actual f68e779 saved steps replay in both b4 paths offline without stamp/h
     assert.equal(proof.revokedLegacySourceDenied, true);
   }
 });
+
+for (const usage of [
+  { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 60, reasoningTokens: 4 },
+  { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 60, reasoningTokens: 4, cacheCreationInputTokens: 10 },
+]) test(`legacy offline settlement preserves extended receipt usage, cache-write=${usage.cacheCreationInputTokens ?? 0}`, async () => {
+  const result = await runLegacyReplayCheck(usage);
+  assert.equal(result.proofs.length, 2);
+  assert.ok(result.proofs.every(proof => proof.offlineReservationSettled && proof.requestHashesUnchanged));
+});
