@@ -1,3 +1,4 @@
+import type { ModelPricing } from '../../../shared/model-registry.interface';
 import 'reflect-metadata';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,15 +16,17 @@ import { ResearchToolsService } from '../research-tools/research-tools.service';
 test('paid transport metadata uses actual model, provider usage and one stable call parent across retries', async () => {
   const original = axios.post;
   const spans: TelemetrySpanRecord[] = []; let requests = 0;
+  const estimateRates = { inputUsdPerMillion: 2, cachedInputUsdPerMillion: 2, outputUsdPerMillion: 5 } satisfies ModelPricing;
   const service = new LlmService({ getLlmConfig: async () => ({ source: 'environment', baseUrl: 'https://fixture.invalid/v1', apiKey: 'private-key', fastModel: 'configured-alias', slowModel: 'alias' }) } as never,
     { reserve: async () => ({ id: `reservation-${requests}`, maxOutputTokens: 100,
-      estimateRates: { inputUsdPerMillion: 2, outputUsdPerMillion: 5 } }),
+      estimateRates }),
       settle: async (_owner: string, _id: string, usage?: unknown) => ({ inputTokens: 2, outputTokens: 3, chargedTokens: 5, known: Boolean(usage) }) } as never,
     undefined, { recordSpan: (_owner: string, span: TelemetrySpanRecord) => spans.push(span) } as never);
   try {
     axios.post = (async () => {
       requests += 1;
-      if (requests === 1) return { status: 500 };
+      // Retry only an explicit pre-execution gateway rejection, compatible with the Wave 2 gateway contract.
+      if (requests === 1) return { status: 503 };
       return { status: 200, data: { model: 'actual-model', usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 }, choices: [{ message: { content: 'private-completion' } }] } };
     }) as never;
     const result = await service.chatFast([{ role: 'user', content: 'private-prompt' }], 'owner', { taskId: 'task', route: { mode: 'api' } });

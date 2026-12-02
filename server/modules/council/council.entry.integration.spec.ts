@@ -1,3 +1,4 @@
+import { lockMemoryOwner } from '../research-memory/research-memory.fence';
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -59,12 +60,31 @@ test('zero-form general discussion is owner scoped, idempotent, and persists wit
     const service = new SimpleCouncilService(db, council, llm as never);
     const slow=new SimpleCouncilService(db,council,llm as never);
     let finishDetection!:()=>void;const detection=new Promise<void>(resolve=>{finishDetection=resolve;});
-    slow.resolveMembers=async()=>{await detection;return{members:[],executors:[]};};
+    let detectionCompleted = false;
+    slow.resolveMembers=async()=>{await detection;detectionCompleted=true;return{members:[],executors:[]};};
+    // A real DB fence can exceed the old one-second timer independently of CLI discovery.
+    let releaseDb!: () => void, dbLocked!: () => void;
+    const dbReleased = new Promise<void>(resolve => { releaseDb = resolve; });
+    const dbAcquired = new Promise<void>(resolve => { dbLocked = resolve; });
+    const ownerFence = db.transaction(async tx => { await lockMemoryOwner(tx, owner); dbLocked(); await dbReleased; });
+    await dbAcquired;
+    const releaseTimer = setTimeout(releaseDb, 1100);
     const receiptRequest=slow.create(owner,{message:'Cold detection receipt fixture',requestKey:'cold-receipt'});
-    const receipt=await Promise.race([receiptRequest.then(value=>({value})),new Promise<{timeout:true}>(resolve=>setTimeout(()=>resolve({timeout:true}),1000))]);
-    finishDetection();await receiptRequest;
-    assert.equal('timeout' in receipt,false,'cold CLI probes must not delay the durable receipt');
-    if('value' in receipt&&'id' in receipt.value)assert.equal(receipt.value.initializing,true);
+    let receiptWatchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const receipt = await Promise.race([receiptRequest, new Promise<never>((_resolve, reject) => {
+        receiptWatchdog = setTimeout(() => reject(new Error('Durable receipt is blocked while CLI discovery is held')), 30_000);
+      })]);
+      assert.equal(detectionCompleted, false, 'durable receipt must return before CLI discovery is released');
+      assert.ok('id' in receipt, 'cold discovery still creates a durable conversation receipt');
+      if ('id' in receipt) assert.equal(receipt.initializing, true);
+    } finally {
+      clearTimeout(receiptWatchdog); clearTimeout(releaseTimer);
+      releaseDb(); await ownerFence;
+      finishDetection(); await receiptRequest;
+      // Drain initialization before deleting its rows or closing the fixture pool.
+      await slow.onApplicationBootstrap();
+    }
     await client`DELETE FROM council_sessions WHERE owner=${owner}`;
     const input = { message: 'How should an investor think about uncertainty?', requestKey: 'first' };
     const results = await Promise.all([service.create(owner, input), service.create(owner, input)]);
