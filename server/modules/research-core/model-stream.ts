@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+export const MAX_BUFFERED_MODEL_BYTES = 512_000;
+
+export function isJsonResponseMediaType(contentType: unknown): boolean {
+  return typeof contentType === 'string' && contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json';
+}
+
 export interface StreamTiming {
   queueMs?: number;
   requestStartedAtMs: number; firstVisibleTextAtMs: number | null; lastVisibleTextAtMs: number | null;
@@ -70,7 +76,12 @@ export async function consumeCompletionStream(body: AsyncIterable<Uint8Array>,
 
 
 /** Error bodies must be drained under their provider slot before deciding they are unbilled. */
-export async function readGatewayErrorBody(body: ReadableStream<Uint8Array> | null, signal?: AbortSignal): Promise<string> {
+export function readGatewayErrorBody(body: ReadableStream<Uint8Array> | null, signal?: AbortSignal): Promise<string> {
+  return readBoundedResponseText(body, 32_000, signal);
+}
+
+export async function readBoundedResponseText(body: ReadableStream<Uint8Array> | null, limit: number,
+  signal?: AbortSignal): Promise<string> {
   if (!body) return '';
   const reader = body.getReader(), decoder = new TextDecoder();
   const abort = () => { void reader.cancel().catch(() => {}); };
@@ -82,7 +93,7 @@ export async function readGatewayErrorBody(body: ReadableStream<Uint8Array> | nu
       const chunk = await reader.read(); signal?.throwIfAborted();
       if (chunk.done) return text + decoder.decode();
       size += chunk.value.byteLength;
-      if (size > 32_000) throw new Error('MODEL_ERROR_BODY_LIMIT');
+      if (size > limit) throw new Error('MODEL_RESPONSE_BODY_LIMIT');
       text += decoder.decode(chunk.value, { stream: true });
     }
   } finally {

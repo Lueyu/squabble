@@ -5,7 +5,7 @@ import type { JSONSchema7, ToolSet } from 'ai';
 import axios from 'axios';
 import { Readable } from 'node:stream';
 import { streamText } from 'ai';
-import { VisibleTextTiming, readGatewayErrorBody } from './model-stream';
+import { MAX_BUFFERED_MODEL_BYTES, VisibleTextTiming, isJsonResponseMediaType, readBoundedResponseText, readGatewayErrorBody } from './model-stream';
 import type { ModelStreamObserver } from './model-step.interface';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { jsonActionMessages } from './model-step.messages';
@@ -40,7 +40,7 @@ export const publicModelFetch: typeof fetch = async (input, init) => {
     url: url.toString(), method: init?.method ?? 'POST', data: init?.body,
     headers: Object.fromEntries(headers.entries()), httpsAgent: publicHttpsAgent(),
     proxy: false, maxRedirects: 0, validateStatus: () => true, responseType: 'arraybuffer',
-    maxContentLength: 512_000, maxBodyLength: 512_000, timeout: 60_000,
+    maxContentLength: MAX_BUFFERED_MODEL_BYTES, maxBodyLength: 512_000, timeout: 60_000,
     signal: init?.signal ?? undefined,
   });
   const responseHeaders = new Headers();
@@ -173,8 +173,22 @@ export class AiSdkModelAdapter {
     let outcome: 'success' | 'failure' = 'failure';
     const gatewayTiming = { queueMs: 0, retryCount: 0, beforeSend: () => timing.dispatch(),
       hold: (lease: Awaited<ReturnType<GatewayResilience['acquire']>>) => { heldLease = lease; } };
+    const send = this.buildStepFetch(signal, gatewayTiming);
+    // streamText selects the SSE parser before dispatch. Switch only on our own
+    // format signal, after the same response has passed the generate decoder.
+    const bufferedComplete = new Error('MODEL_BUFFERED_RESPONSE_COMPLETE');
+    let bufferedResult: ModelStepResult | undefined;
     const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey,
-      fetch: this.buildStepFetch(signal, gatewayTiming) });
+      fetch: async (url, init) => {
+        const response = await send(url, init);
+        if (!isJsonResponseMediaType(response.headers.get('content-type'))) return response;
+        const bodySignal = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
+        const body = await readBoundedResponseText(response.body, MAX_BUFFERED_MODEL_BYTES, bodySignal);
+        const localResponse = new Response(body, { status: response.status, headers: response.headers });
+        bufferedResult = await this.generateWithFetch(request, connection, baseURL, async () => localResponse, bodySignal);
+        bodySignal.throwIfAborted();
+        throw bufferedComplete;
+      } });
     const messages = request.jsonActionMode ? jsonActionMessages(request) : request.messages;
     const cacheBoundary = messages.flatMap((message, index) => message.role === 'system' ? [index] : []).at(-1);
     const preparedMessages = request.promptCaching && resolveModelCapabilities(request.model).supportsPromptCaching
@@ -193,7 +207,13 @@ export class AiSdkModelAdapter {
         timeout: request.timeoutMs ?? 60_000, maxOutputTokens: request.maxOutputTokens ?? 4096 });
       for await (const part of result.fullStream) {
         signal?.throwIfAborted();
-        if (part.type === 'error') throw part.error;
+        if (part.type === 'error') {
+          if (part.error === bufferedComplete && bufferedResult) {
+            outcome = 'success';
+            return bufferedResult;
+          }
+          throw part.error;
+        }
         if (part.type === 'abort') throw new Error('MODEL_STREAM_ABORTED');
         if (part.type === 'text-delta') {
           const visible = observer?.onText ? await observer.onText(part.text) : part.text;
@@ -240,6 +260,12 @@ export class AiSdkModelAdapter {
   }
 
   async generate(request: ModelStepRequest, connection: ModelStepConnection, signal?: AbortSignal): Promise<ModelStepResult> {
+    const baseURL = this.testFetch ? connection.baseUrl : await normalizePublicLlmBaseUrl(connection.baseUrl);
+    return this.generateWithFetch(request, connection, baseURL, this.buildStepFetch(signal), signal);
+  }
+
+  private async generateWithFetch(request: ModelStepRequest, connection: ModelStepConnection, baseURL: string,
+    fetchResponse: typeof fetch, signal?: AbortSignal): Promise<ModelStepResult> {
     const tools: ToolSet = {};
     const names = new Set<string>();
     for (const raw of request.catalog.descriptors) {
@@ -250,9 +276,7 @@ export class AiSdkModelAdapter {
       tools[alias] = { description: descriptor.description,
         inputSchema: jsonSchema(descriptor.inputSchema as JSONSchema7) };
     }
-    const baseURL = this.testFetch ? connection.baseUrl : await normalizePublicLlmBaseUrl(connection.baseUrl);
-    const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey,
-      fetch: this.buildStepFetch(signal) });
+    const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey, fetch: fetchResponse });
     const hasTools = !request.jsonActionMode && Object.keys(tools).length > 0;
     const messages = request.jsonActionMode ? jsonActionMessages(request) : request.messages;
     const systemIndexes = messages.flatMap((message, index) => message.role === 'system' ? [index] : []);
