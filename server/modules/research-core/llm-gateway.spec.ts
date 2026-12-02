@@ -9,6 +9,7 @@ import { AiSdkModelAdapter } from './ai-sdk-model.adapter';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { settleTokenUsage } from '../llm-budget/llm-budget.rules';
 import { structuredOutputInstruction } from './structured-output';
+import { CouncilWorkflowExecutor } from '../council/council.workflow-executor';
 
 const messages = [{ role: 'user' as const, content: 'Offline fixture only' }];
 let fixtureId = 0;
@@ -513,4 +514,43 @@ test('SDK credential-specific 429 is neutral to the shared provider circuit', as
     { baseUrl: 'https://sdk-quota.invalid/v1', apiKey: 'A-key' }));
   assert.equal((await adapter.generate(request, { baseUrl: 'https://sdk-quota.invalid/v1', apiKey: 'B-key' })).text, 'B completed');
   assert.equal(sends, 6);
+});
+
+
+test('production work and ordinary summary dispatch task-specific strict registry schemas without duplicated field trees', async () => {
+  const original = axios.defaults.adapter;
+  for (const key of ['business', 'summary'] as const) {
+  const f = fixture('gpt-4.1');
+  const row = { id: 'summary-session', owner: 'owner', revision: 1, ticker: 'AAPL', language: 'en', status: 'running',
+    profileSnapshot: {}, checkpoint: { workflow: { peers: [], recallEnabled: false } }, evidenceSnapshot: [] };
+  const builder = { from: () => builder, where: () => builder,
+    then: (resolve: (value: unknown) => unknown) => Promise.resolve([row]).then(resolve), orderBy: async () => [] };
+  Object.assign(f.service, { getInputLimit: async () => 6000 });
+  let sends = 0;
+  axios.defaults.adapter = async config => {
+    sends++;
+    const payload = JSON.parse(String(config.data));
+    assert.equal(payload.response_format.type, 'json_schema');
+    assert.equal(payload.response_format.json_schema.strict, true);
+    const properties = payload.response_format.json_schema.schema.properties;
+    assert.equal(Boolean(properties.thesisCandidates), key === 'summary');
+    assert.equal(Boolean(properties.researchStance), key === 'summary');
+    assert.ok(properties.response.properties.details, 'optional public analysis remains available to work and summary');
+    const system = payload.messages.find((message: { role: string }) => message.role === 'system').content;
+    assert.equal(system.split('thesisCandidates').length - 1, key === 'summary' ? 1 : 0);
+    assert.equal(system.split('researchStance').length - 1, key === 'summary' ? 1 : 0);
+    assert.doesNotMatch(system, /thesisCandidates:\{/);
+    return response(config, JSON.stringify({ conclusion: 'Uncertain', evidenceIds: [], asOf: '2026-12-03', currency: null,
+      units: 'unknown', assumptions: [], gaps: ['No verified evidence'], skillVersions: [],
+      response: { thesis: 'Uncertain', evidencePoints: [], risks: [], nextChecks: [] } }));
+  };
+  try {
+    const executor = new CouncilWorkflowExecutor({ db: { select: () => builder }, llm: f.service,
+      store: { markRemote: async () => {} }, activity: async () => {} } as never);
+    await executor.execute(row as never, { id: key, key, position: 0, dependencies: [], skills: [] } as never,
+      { id: 'attempt', revision: 1, kind: 'work' } as never,
+      { id: 'researcher', name: 'Offline', model: 'fast', instructions: '' } as never, []);
+    assert.equal(sends, 1);
+  } finally { axios.defaults.adapter = original; }
+  }
 });

@@ -69,3 +69,13 @@ test('compact schema prompts distinguish nullable alternatives from arrays', () 
   assert.equal(description.choice, 'a|b');
   assert.deepEqual(description.evidenceIds, ['string']);
 });
+
+
+test('long derived shapes retain every nested field, enum and optional marker with explicit type aliases', () => {
+  const fields = Object.fromEntries(Array.from({ length: 24 }, (_, index) => ['field' + index,
+    z.object({ note: z.string(), at: z.iso.datetime().optional(), metric: z.enum(['price', 'volume']),
+      values: z.array(z.number().int()) }).strict()]));
+  const instruction = structuredOutputInstruction({ name: 'large_shape', schema: z.object(fields).strict() });
+  assert.match(instruction, /s=string/); assert.match(instruction, /i=integer/); assert.match(instruction, /d=date-time/);
+  for (let index = 0; index < 24; index++) assert.ok(instruction.includes('field' + index + ':{note:s,at?:d,metric:price|volume,values:[i]}'));
+});

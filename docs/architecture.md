@@ -561,3 +561,10 @@ receipt persistence precede final cancellation checks, while filtered or unknown
 termination cannot reach schema repair or successful delivery. See ADR 0003.
 
 Reviewed f68e779 plus Track1 changes against all five flows. Flow1 retains the same providers and persistence owners; the offline model registry/tokenizer belongs to llm-budget. Flow2 packs static rules, frozen facts and dynamic tasks under the selected model/user limits, stores encrypted response usage, then settles against reservation-time rates. Team dispatch rechecks the monetary ceiling including its new reservation in the same transaction. Explicit terminal orphan reconciliation retains unknown charges and cannot dispatch. Flows3–5 retain strategy, channel publication and real-ledger authority; no new writer or route is introduced. The existing diagram edges remain valid. See [gateway accounting details](agent-tooling.md#wave-2-model-budgets-and-cached-usage). Migration69 is additive and follows the old72 adoption baseline; integration owns final SSE/telemetry DDL and release gates.
+
+Track 2 prompt review: core summary, valuation and review shapes remain fully
+Zod-derived. Long shapes use declared primitive type aliases and a compact object
+grammar; no field, enum or optional branch is dropped. Ordinary API summaries
+use strict decoding; only team summaries with extensible executionPlan retain
+the separately validated compatibility path. Existing five diagram boundaries
+and the complete-request budget gate are unchanged.

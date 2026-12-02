@@ -64,8 +64,8 @@ test('challenge and summary without replacement tools retain snapshot financials
   }
 });
 
-test('summary retains a short unique third or later handoff fact with its citation and valid steering', async () => {
-  for (const [count, language] of [[3, 'en'], [5, 'en'], [3, 'zh-CN']] as const) {
+test('summary retains a short unique third or later handoff fact with its citation and valid steering', async t => {
+  for (const [count, language] of [[3, 'en'], [5, 'en'], [3, 'zh-CN'], [5, 'zh-CN']] as const) {
     const marker = language === 'zh-CN' ? '本期客户续约率采用同口径付费客户计算，已扣除终止合同，结果为82.3%。' : 'Unique retention result: 82.3 percent.';
     const evidence = [...secFinancialEvidence(), { ...fact('business-news', 'news', 'Renewal disclosure', marker),
       role: 'news', sourceName: 'Provider', sourceUrl: 'https://example.test/renewals' }];
@@ -77,7 +77,7 @@ test('summary retains a short unique third or later handoff fact with its citati
     let captured = '', measured = 0;
     const executor = new CouncilWorkflowExecutor({ db: { select: () => builder },
       llm: { getInputLimit: async () => 6000, chatFastJSON: async (messages: unknown) => { captured = JSON.stringify(messages); throw new Error('CAPTURED'); } },
-      store: { markRemote: async (_row: unknown, _task: unknown, _id: unknown, update: { memory: { requestTokens: number } }) => { measured = update.memory.requestTokens; } },
+      store: { markRemote: async (_row: unknown, _task: unknown, _id: unknown, update: { memory: { requestTokens: number } }) => { measured = update.memory.requestTokens; t.diagnostic(JSON.stringify({ count, language, measured })); } },
       activity: async () => {} } as never);
     const points = ['First observation: revenue growth is conditional.', 'Second observation: cash conversion needs review.',
       ...(count === 5 ? ['Third observation: margin sensitivity matters.', 'Fourth observation: no annualization.'] : []), marker];

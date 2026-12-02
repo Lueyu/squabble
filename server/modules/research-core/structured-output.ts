@@ -28,7 +28,19 @@ export function structuredOutputInstruction(output: StructuredOutput): string {
     if (node.items && !Array.isArray(node.items) && typeof node.items !== 'boolean') return [shape(node.items)];
     return node.format ?? (Array.isArray(node.type) ? node.type.join('|') : node.type) ?? node.$ref ?? 'unknown';
   }
-  const description = JSON.stringify(shape(source));
+  const derived = shape(source);
+  const description = JSON.stringify(derived);
+  if (description.length > 700) {
+    const aliases: Record<string, string> = { string: 's', number: 'n', integer: 'i', 'date-time': 'd', uuid: 'u' };
+    function compact(value: unknown): string {
+      if (typeof value === 'string') return value.split('|').map(part => aliases[part] ?? part).join('|');
+      if (Array.isArray(value)) return '[' + value.map(compact).join(',') + ']';
+      if (value && typeof value === 'object') return '{' + Object.entries(value)
+        .map(([key, child]) => key + ':' + compact(child)).join(',') + '}';
+      return JSON.stringify(value) ?? 'unknown';
+    }
+    return 'JSON(s=string,n=number,i=integer,d=date-time,u=uuid,?=optional):' + compact(derived);
+  }
   return `${description.includes('?"') ? 'JSON (? optional): ' : 'JSON:'}${description}`;
 }
 
