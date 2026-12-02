@@ -342,7 +342,7 @@ export class LlmService {
           const guardMs = Math.floor(performance.now() - guardStarted);
           const assemblyStarted = performance.now();
           const span: TelemetrySpanRecord = { ...callSpan, id: `model:${reservation.id}`, parentId: callId,
-            kind: 'model', name: 'model-attempt', model, startedAt: attemptStartedAt, attempt: attempt + attemptOffset + 1 };
+            kind: 'model', name: 'model-attempt', startedAt: attemptStartedAt, attempt: attempt + attemptOffset + 1 };
           captureTelemetry(this.telemetry, userId, span);
           const outputLimit = reservation.omitOutputLimit ? {} : /^(?:o[1-9](?:-|$)|gpt-5(?:[.-]|$))/u.test(model)
             ? { max_completion_tokens: reservation.maxOutputTokens }
