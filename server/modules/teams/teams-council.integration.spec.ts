@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
+import { Readable } from 'node:stream';
 import { eq } from 'drizzle-orm';
 import { councilReports, councilSessions } from '../../database/council.schema';
 import { dataLibrarySources, dataLibraryVersions } from '../../database/data-library.schema';
@@ -88,7 +89,8 @@ async function realCouncilFixture(t: TestContext, provider: Provider = () => ({}
     const connections = new ModelConnectionsService(f.db);
     const settings = new SettingsService(f.db, undefined, connections);
     const llm = new LlmService(settings, budget);
-    const http = t.mock.method(axios, 'post', async (url: string, body: { messages: ChatMessage[] }) => {
+    const http = t.mock.method(axios, 'post', async (url: string, body: { messages: ChatMessage[];
+      stream?: boolean; stream_options?: { include_usage?: boolean } }, config?: AxiosRequestConfig) => {
       assert.equal(url, 'https://8.8.8.8/v1/chat/completions', 'No real provider endpoint may be used');
       const message = body.messages.find(item => item.role === 'user');
       assert.ok(message);
@@ -96,10 +98,32 @@ async function realCouncilFixture(t: TestContext, provider: Provider = () => ({}
       const call: ProviderCall = { input, phase: input.submitted ? 'review' : 'work' };
       calls.push(call);
       const reply = await provider(call);
-      return { status: reply.status ?? 200, data: { model: 'fixture',
-        choices: [{ finish_reason: 'stop', message: { content: reply.text ?? JSON.stringify(reply.data ??
-          (call.phase === 'review' ? { accepted: true, feedback: 'Independently checked fixture evidence' } : delivery(input))) } }],
-        ...(reply.usage === 'missing' ? {} : { usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } }) } };
+      const text = reply.text ?? JSON.stringify(reply.data ??
+        (call.phase === 'review' ? { accepted: true, feedback: 'Independently checked fixture evidence' } : delivery(input)));
+      const usage = reply.usage === 'missing' ? undefined : { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 };
+      const status = reply.status ?? 200;
+      const payload = { model: 'fixture', choices: [{ finish_reason: 'stop', message: { content: text } }],
+        ...(usage ? { usage } : {}) };
+      if (body.stream !== true) {
+        assert.notEqual(config?.responseType, 'stream', 'JSON fixture must match the requested transport');
+        return { status, data: payload, headers: { 'content-type': 'application/json' } };
+      }
+      assert.equal(config?.responseType, 'stream', 'Streaming workflow must request an incremental HTTP response');
+      assert.deepEqual(body.stream_options, { include_usage: true });
+      if (status < 200 || status >= 300) {
+        return { status, data: Readable.from([Buffer.from(JSON.stringify(payload))]),
+          headers: { 'content-type': 'application/json' } };
+      }
+      const frame = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+      const split = Math.ceil(text.length / 2);
+      const frames = [
+        frame({ model: 'fixture', choices: [{ index: 0, delta: { content: text.slice(0, split) }, finish_reason: null }] }),
+        frame({ model: 'fixture', choices: [{ index: 0, delta: { content: text.slice(split) }, finish_reason: 'stop' }] }),
+        ...(usage ? [frame({ model: 'fixture', choices: [], usage })] : []),
+        'data: [DONE]\n\n',
+      ];
+      return { status, data: Readable.from(frames.map(value => Buffer.from(value))),
+        headers: { 'content-type': 'text/event-stream' } };
     });
     const documents = new ResearchDocumentsService(f.db);
     const strategies = new UserInvestmentStrategyService(f.db, documents, new StrategyModelService(llm, undefined, budget));
@@ -167,12 +191,20 @@ async function realCouncilFixture(t: TestContext, provider: Provider = () => ({}
       await worker.project(row.id);
       return detail(created);
     }
-    async function dispose() {
-      http.mock.restore();
-      if (encryptionBefore === undefined) delete process.env.SETTINGS_ENCRYPTION_KEY;
-      else process.env.SETTINGS_ENCRYPTION_KEY = encryptionBefore;
-      await f.dispose();
+    let disposal: Promise<void> | undefined;
+    function dispose(): Promise<void> {
+      disposal ??= (async () => {
+        // A timed-out test may still be draining a released provider callback.
+        // Keep its HTTP boundary and feature environment until those jobs settle.
+        await Promise.allSettled([...internals.jobs.values()]);
+        http.mock.restore();
+        if (encryptionBefore === undefined) delete process.env.SETTINGS_ENCRYPTION_KEY;
+        else process.env.SETTINGS_ENCRYPTION_KEY = encryptionBefore;
+        await f.dispose();
+      })();
+      return disposal;
     }
+    t.after(dispose);
     return { ...f, calls, council, strategies, internals, commissions, worker, create, detail, drain, dispose };
   } catch (error) {
     if (encryptionBefore === undefined) delete process.env.SETTINGS_ENCRYPTION_KEY;
