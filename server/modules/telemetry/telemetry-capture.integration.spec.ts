@@ -26,8 +26,8 @@ test('durable capture keeps owner-scoped idempotent terminal records across recr
   const capture = new TelemetryCaptureService(db, { export: () => undefined });
   try {
     await admin`CREATE SCHEMA ${admin(namespace)}`;
-    await client.unsafe(readFileSync('scripts/db/52_agent_telemetry.sql', 'utf8'));
-    await client.unsafe(readFileSync('scripts/db/65_agent_telemetry_identity.sql', 'utf8'));
+    // This test also exercises the budget writer: its fixture must include the current additive billing schema.
+    await client.unsafe(readFileSync('scripts/db/01_schema.sql', 'utf8'));
     capture.recordSpan('owner-a', record);
     capture.recordSpan('owner-a', { ...record, status: 'completed', model: 'actual-model',
       completedAt: '2026-11-11T01:00:00.100Z', inputTokens: 2, outputTokens: 3, totalTokens: 5, estimatedCostUsd: 0.005 });
@@ -47,22 +47,28 @@ test('durable capture keeps owner-scoped idempotent terminal records across recr
     assert.equal(rows.find(row => row.owner === 'owner-b')?.totalTokens, null);
     assert.notEqual(completed?.traceId, rows.find(row => row.owner === 'owner-b')?.traceId);
     assert.equal(resumed.getCaptureHealth('owner-a').incomplete, false);
-    await client.unsafe('CREATE TABLE users(id uuid PRIMARY KEY)');
     await client.unsafe(readFileSync('scripts/db/07_llm_budget.sql', 'utf8'));
     await client.unsafe(readFileSync('scripts/db/13_budget_toggle.sql', 'utf8'));
     await client.unsafe(readFileSync('scripts/db/53_agent_tool_runtime.sql', 'utf8'));
     const owner = randomUUID();
-    await client`INSERT INTO users(id) VALUES(${owner})`;
+    await client`INSERT INTO users(id,username,password_hash) VALUES(${owner},${'capture-' + owner.slice(0, 8)},'fixture')`;
     const budgets = new LlmBudgetService(db);
     await budgets.saveSettings(owner, { ...DEFAULT_LLM_BUDGET, inputUsdPerMillion: 2, outputUsdPerMillion: 5 });
     const reserved = await budgets.reserve(owner, { model: 'fixture', messages: [{ role: 'user', content: 'fictional' }] },
       async () => { await budgets.saveSettings(owner, { ...DEFAULT_LLM_BUDGET, inputUsdPerMillion: 20, outputUsdPerMillion: 50 }); });
-    assert.deepEqual(reserved.estimateRates, { inputUsdPerMillion: 2, outputUsdPerMillion: 5 }, 'reservation retains pre-dispatch rate snapshot');
+    assert.deepEqual(reserved.estimateRates, { inputUsdPerMillion: 2, cachedInputUsdPerMillion: 2, outputUsdPerMillion: 5 }, 'reservation retains pre-dispatch rate snapshot');
     const next = await budgets.reserve(owner, { model: 'fixture', messages: [{ role: 'user', content: 'fictional' }] });
-    assert.deepEqual(next.estimateRates, { inputUsdPerMillion: 20, outputUsdPerMillion: 50 });
+    assert.deepEqual(next.estimateRates, { inputUsdPerMillion: 20, cachedInputUsdPerMillion: 20, outputUsdPerMillion: 50 });
     await budgets.saveSettings(owner, { ...DEFAULT_LLM_BUDGET, enabled: false, inputUsdPerMillion: 20, outputUsdPerMillion: 50 });
     const disabled = await budgets.reserve(owner, { model: 'fixture', messages: [{ role: 'user', content: 'fictional' }] });
-    assert.equal(disabled.estimateRates, undefined);
+    assert.deepEqual(disabled.estimateRates, { inputUsdPerMillion: 20, cachedInputUsdPerMillion: 20, outputUsdPerMillion: 50 },
+      'disabling owner limits does not disable frozen cost accounting');
+    assert.equal(disabled.omitOutputLimit, true);
+    await budgets.settle(owner, reserved.id, { prompt_tokens: 2, completion_tokens: 3 });
+    await budgets.settle(owner, next.id, { prompt_tokens: 2, completion_tokens: 3 });
+    const costs = await client`select id,cost_usd from llm_budget_usage where owner=${owner}`;
+    assert.equal(costs.find(row => row.id === reserved.id)!.cost_usd, '0.00001900');
+    assert.equal(costs.find(row => row.id === next.id)!.cost_usd, '0.00019000');
     await resumed.onModuleDestroy();
   } finally {
     await capture.onModuleDestroy();
