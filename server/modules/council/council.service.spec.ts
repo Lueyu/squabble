@@ -1,3 +1,4 @@
+import { jsonChatMessages } from '../research-core/llm.service';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -238,7 +239,7 @@ dbTest('Chinese steering and customized personas fit the default input budget wh
       assert.ok(context.conversation.some((item: { questions?: string[] }) => item.questions?.includes('负债的期限是否匹配现金流？')));
       assert.ok(context.conversation.some((item: { reasoningSummary?: string[] }) => item.reasoningSummary?.includes('已核实本期现金流与负债的币种一致')));
     }
-    captures.push(estimateInputTokens([...prompt, { role: 'system', content: '你必须严格按照用户要求的 JSON 格式输出，不要添加任何解释、说明或 markdown 格式。只输出合法的 JSON 字符串。' }]));
+    captures.push(estimateInputTokens(jsonChatMessages(prompt as Parameters<typeof jsonChatMessages>[0])));
     return { data: { content: '这里是公开的分析结论。'.repeat(90), reasoningSummary: ['已核实本期现金流与负债的币种一致'],
       questions: ['负债的期限是否匹配现金流？'], evidenceIds: [] }, tokens: 5 };
   });
@@ -430,7 +431,7 @@ dbTest('default prompts stay within the default conservative input budget', asyn
   const captures: number[] = [];
   const svc = service(async (...args: unknown[]) => {
     const prompt = args[0] as Array<{ role: string; content: string }>;
-    captures.push(estimateInputTokens([...prompt, { role: 'system', content: '你必须严格按照用户要求的 JSON 格式输出，不要添加任何解释、说明或 markdown 格式。只输出合法的 JSON 字符串。' }]));
+    captures.push(estimateInputTokens(jsonChatMessages(prompt as Parameters<typeof jsonChatMessages>[0])));
     return { data: { decision: 'wait', summary: '本季度现金流已有数据，需继续审查负债和估值风险。'.repeat(25),
       dissent: ['潜在风险需进一步核实。'.repeat(25), '数据来源有时效限制。'.repeat(25)], evidenceIds: [] }, tokens: 5 };
   });

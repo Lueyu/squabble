@@ -575,3 +575,48 @@ test('large multi-step tool history is compacted deterministically before beginS
   const replayed = await runtime.execute({ ...f, modelRequest: f.request });
   assert.equal(replayed.status, 'accepted');
 }));
+
+
+test('f68e779 initial request and saved step replay in legacy order without another send or losing HITL', async () => fixture(async f => {
+  const original = await f.journal.read(f.owner, f.runId);
+  const request = { ...structuredClone(f.request),
+    // Prompt identity is opaque persisted data; packing must not rewrite id@version/hash metadata.
+    promptVersion: { id: 'fixture.protocol@1.0.0', sha256: 'b'.repeat(64) },
+    messages: [{ role: 'system' as const, content: 'Legacy fixed protocol id@version' }, ...f.request.messages] };
+  request.catalog.descriptors[0].effect = 'external_write';
+  const legacy = await f.journal.create({ identity: { ...original.identity, executionAttempt: 2 } as never,
+    driver: 'controlled', frozenInput: original.frozenInput as never, policy: original.policy, initialRequest: request });
+  const lease = (await f.journal.claim(f.owner, legacy.id))!;
+  // This is the actual baseline constructor, deliberately independent of the current initialRequest helper.
+  const legacyStepRequest = { ...structuredClone(request), messages: [{ role: 'system' as const,
+    content: `Frozen owner input (complete holdings and cash):\n${JSON.stringify((original.frozenInput as { payload: unknown }).payload)}` }, ...request.messages] };
+  const { step } = await f.journal.beginStep(f.owner, legacy.id, lease.token,
+    { index: 0, model: request.model, request: legacyStepRequest });
+  await f.journal.receive(f.owner, legacy.id, step.id,
+    result('', [{ id: 'legacy-write', toolId: 'lookup', arguments: { ticker: 'US:EXAMPLE' } }]));
+  await f.journal.release(f.owner, legacy.id, lease.token);
+  let sends = 0, reservations = 0, parked = 0;
+  f.ports.dispatch.reserve = async () => { reservations++; throw new Error('saved step must not reserve again'); };
+  f.ports.tools.invoke = async () => { throw new Error('unapproved legacy write must not execute'); };
+  f.ports.approvals.park = async batch => {
+    parked++;
+    assert.equal(batch.stepId, step.id);
+    assert.equal(batch.calls[0].id, 'legacy-write');
+    return { status: 'waiting_approval', results: [] };
+  };
+  const runtime = new ResearchRuntimeService(f.journal, { generate: async () => { sends++; throw new Error('must not resend'); } }, f.invocations, f.ports);
+  const retained = await f.journal.read(f.owner, legacy.id);
+  assert.equal(canonicalHash(runtime.initialRequest(retained.initialRequest as ModelStepRequest, retained.frozenInput)), step.requestHash);
+  const outcome = await runtime.execute({ ...f, runId: legacy.id, scope: { ...f.scope, runId: legacy.id },
+    modelRequest: retained.initialRequest as ModelStepRequest });
+  assert.equal(outcome.status, 'waiting_approval');
+  assert.equal(sends, 0); assert.equal(reservations, 0); assert.equal(parked, 1);
+  const resumed = await f.journal.read(f.owner, legacy.id);
+  assert.equal(resumed.state, 'waiting_approval');
+  assert.equal(resumed.steps.length, 1);
+  assert.equal(resumed.steps[0].requestHash, step.requestHash);
+  assert.deepEqual((resumed.initialRequest as typeof request).promptVersion, request.promptVersion);
+  const versioned = runtime.initialRequest({ ...request, prefixPackingVersion: 'static-first@1' }, original.frozenInput);
+  assert.equal(versioned.messages[0].content, 'Legacy fixed protocol id@version');
+  assert.deepEqual((versioned as typeof request).promptVersion, request.promptVersion);
+}));

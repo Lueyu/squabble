@@ -54,7 +54,7 @@ test('real executor submissions match durable inventories across languages, refr
     const memory = new ResearchMemoryService(db, new QuoteService(db, undefined as never));
     const library = new DataLibraryService(db);
     const llm = new LlmService({ getLlmConfig: async () => ({ source: 'server', baseUrl: 'https://fixture.invalid',
-      apiKey: 'fixture', fastModel: 'fixture', slowModel: 'fixture' }) } as unknown as SettingsService, budgets);
+      apiKey: 'fixture', fastModel: 'gpt-4o', slowModel: 'gpt-4o' }) } as unknown as SettingsService, budgets);
     for (const language of ['en', 'zh-CN'] as const) {
       let apiRequests = 0, nativeRequests = 0, agreements = 0, intactUnits = 0;
       const owner = randomUUID(), cycleId = randomUUID();
@@ -104,7 +104,7 @@ test('real executor submissions match durable inventories across languages, refr
         evidenceIds: [], asOf: '2026-11-03', currency: null, units: 'unknown', assumptions: [], gaps: ['No current evidence verified'], skillVersions: [] };
       axios.defaults.adapter = async config => {
         const payload = JSON.parse(String(config.data));
-        assert.ok(estimateInputTokens(payload.messages) <= expectedLimit);
+        assert.ok(estimateInputTokens(payload.messages, payload.model) <= expectedLimit);
         const input = JSON.parse(payload.messages.find((m: { role: string }) => m.role === 'user').content);
         captures.push(input);
         const live = (await store.list(owner, created.id, cycleId))[0].attempts.at(-1)!;
@@ -113,7 +113,7 @@ test('real executor submissions match durable inventories across languages, refr
         assert.deepEqual(live.memory!.submitted, units.map(({ kind, id, version }) => ({ kind, id, version })));
         apiRequests++; agreements++;
         for (const unit of units) { assert.deepEqual(unit.content, selected.content); assert.deepEqual(unit.citations, selected.citations); intactUnits++; }
-        assert.equal(live.memory!.requestTokens, estimateInputTokens(payload.messages));
+        assert.equal(live.memory!.requestTokens, estimateInputTokens(payload.messages, payload.model));
         if (transportFails) throw new Error('offline failure');
         return { status: 200, statusText: 'OK', headers: {}, config, data: { usage: { prompt_tokens: 10, completion_tokens: 5 },
           choices: [{ message: { content: JSON.stringify(input.submitted ? { accepted: true, feedback: 'Checked.' } : result) } }] } };
@@ -248,7 +248,7 @@ test('real executor submissions match durable inventories across languages, refr
       const disabled = await run(); assert.equal(disabled.latest.memory!.omissions[0].reason, 'disabled');
       // Separate no-fit scenarios from the already-verified attempt history; production retries remain capped at twelve.
       await db.update(councilResearchTasks).set({ attempts: [] }).where(eq(councilResearchTasks.id, taskRow.id));
-      await db.insert(councilMessages).values({ owner, sessionId: created.id, revision: 1, role: 'user', memberName: 'User', content: 'Latest steering '.repeat(4000) });
+      await db.insert(councilMessages).values({ owner, sessionId: created.id, revision: 1, role: 'user', memberName: 'User', content: 'Latest steering '.repeat(100_000) });
       captures = [];
       const oversized = await run(); assert.ok(oversized.failure); assert.equal(captures.length, 0);
       assert.equal(oversized.latest.memory!.counts.submitted, 0, 'latest steering must be rejected whole, never silently cut');
@@ -257,7 +257,8 @@ test('real executor submissions match durable inventories across languages, refr
       assert.match(String((await run()).failure), /RESEARCH_CONTEXT_LIMIT/, 'disabled billing limits do not bypass context integrity');
       assert.match(String((await run('work', { ...member, executionMode: 'local', agentId: 'native-codex' })).failure), /RESEARCH_CONTEXT_LIMIT/);
       assert.equal(launches, 2);
-      const higherSteering = 'Keep this instruction intact. '.repeat(250);
+      // BPE tokens, not UTF-8 bytes: this payload must exceed 6000 tokens while fitting 12000.
+      const higherSteering = 'Keep this instruction intact. '.repeat(1500);
       await db.insert(councilMessages).values({ owner, sessionId: created.id, revision: 1, role: 'user', memberName: 'User', content: higherSteering });
       expectedLimit = 12_000;
       await budgets.saveSettings(owner, { ...await budgets.getSettings(owner), enabled: true, maxInputTokens: expectedLimit });

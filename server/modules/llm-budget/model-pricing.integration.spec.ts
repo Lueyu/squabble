@@ -126,3 +126,14 @@ test('cost ceiling counts the new reservation and refuses old null-rate rows ins
     values(${owner},${request.taskId},'legacy','old',10,10,10,20,20,'failed_unknown')`;
   await assert.rejects(assertModelCostCeiling(db, owner, request.taskId, '100000', frozen), /TEAM_BUDGET_BLOCKED/);
 }));
+
+
+test('disabled owner limits retain unknown-model capacity but known offline models admit the same tool-sized input', async () => fixture(async ({ budgets, owner }) => {
+  await budgets.saveSettings(owner, { ...DEFAULT_LLM_BUDGET, enabled: false });
+  const messages = [{ role: 'system', content: '企业现金流 Financial statement '.repeat(1000) }];
+  await assert.rejects(budgets.reserve(owner, { ...request, model: 'unregistered-fixture', messages }),
+    error => Boolean(error && typeof error === 'object' && 'reason' in error && error.reason === 'input_tokens'));
+  const admitted = await budgets.reserve(owner, { ...request, messages });
+  assert.ok(admitted.inputTokens < Buffer.byteLength(messages[0].content));
+  assert.equal((await budgets.getUsage(owner)).dayCalls, 1, 'only the admissible known-model request is reserved');
+}));

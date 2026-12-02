@@ -78,3 +78,5 @@ description: Use when developing, debugging, testing, documenting, deploying or 
 ## 第2波模型预算与费用
 
 `server/modules/llm-budget/model-registry.ts` 导出 `resolveModelCapabilities(model)`；已知OpenAI使用离线 `js-tiktoken`，其他模型明确为 heuristic。窗口预算从实际连接/档位和用户设置共同推导。精确SKU/日期别名才有默认价格，派发时还需匹配官方HTTPS端点；私有网关无覆盖费率则费用未知。账本保存预留费率、缓存/推理token及USD成本，不能用当前设置重算历史。运行时加密回执贯通结算；团队金额检查包含本次新预留，旧NULL费率记录阻止有限金额派发。孤儿对账只能在终态、租约结束、没有进行中派发和已存响应时收敛，保留未知费用上限。显式 `promptCaching` 仅是兼容网关缓存提示，不代表支持原生Anthropic协议。迁移69在旧72之后执行，空台账旧库只adopt旧基线，新DDL与登记同事务。详见 `docs/agent-tooling.md` 的 Wave2 章节。新测试 `llm-budget/*.spec.ts` 已进入 `test:server`；使用隔离 `BUDGET_TEST_DATABASE_URL`，迁移检查使用 `MIGRATION_TEST_DATABASE_URL`。
+
+新模型单步请求固定 `prefixPackingVersion: static-first@1`；无版本旧回执按原 frozen-first 顺序恢复，不能补写新Prompt或前缀版本破坏requestHash。Discussion预算包括JSON协议和公开claims，并按计划调用数为输出保留任务额度。预算集成测试自行建立临时schema，不依赖public预灌库。

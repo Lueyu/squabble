@@ -17,11 +17,11 @@ export class ModelStepService implements ModelStepPort {
   }
 
   async resolve(owner: string, connectionId: string | undefined, tier: 'fast' | 'slow'): Promise<{
-    model: string; connectionId: string; connectionConfigHash: string;
+    model: string; connectionId: string; connectionConfigHash: string; prefixPackingVersion: 'static-first@1';
   }> {
     const connection = await this.settings.getLlmConfig(owner, connectionId || undefined);
     if (!connection) throw new Error('MODEL_CONNECTION_UNAVAILABLE');
-    return { model: tier === 'fast' ? connection.fastModel : connection.slowModel,
+    return { prefixPackingVersion: 'static-first@1', model: tier === 'fast' ? connection.fastModel : connection.slowModel,
       connectionId: connectionId ?? '', connectionConfigHash: this.fingerprint(connection) };
   }
 
