@@ -79,3 +79,18 @@ test('long derived shapes retain every nested field, enum and optional marker wi
   assert.match(instruction, /s=string/); assert.match(instruction, /i=integer/); assert.match(instruction, /d=date-time/);
   for (let index = 0; index < 24; index++) assert.ok(instruction.includes('field' + index + ':{note:s,at?:d,metric:price|volume,values:[i]}'));
 });
+
+
+test('repair eligibility comes only from nonempty Zod field paths, never syntax or root diagnostics', () => {
+  const output = { name: 'fields', schema: z.object({ items: z.array(z.object({ count: z.number() }).strict()) }).strict() };
+  const field = decodeStructured('{"items":[{"count":"private-value"}]}', output);
+  assert.equal(field.fieldErrorsOnly, true);
+  assert.deepEqual(field.diagnostics, ['items.0.count: invalid_type']);
+  assert.doesNotMatch(JSON.stringify(field), /private-value/);
+  for (const content of ['{"items":', 'private damaged document', 'null',
+    '{"items":[],"private-extra":true}', '{"items":[{"count":false}],"private-extra":true}']) {
+    assert.equal(decodeStructured(content, output).fieldErrorsOnly, false);
+  }
+  assert.equal(decodeStructured('{"items":[]}', { ...output,
+    schema: output.schema.refine(() => false, 'private root message') }).fieldErrorsOnly, false);
+});

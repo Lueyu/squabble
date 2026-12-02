@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import axios from 'axios';
 import postgres from 'postgres';
@@ -115,8 +116,16 @@ test('real executor submissions match durable inventories across languages, refr
         for (const unit of units) { assert.deepEqual(unit.content, selected.content); assert.deepEqual(unit.citations, selected.citations); intactUnits++; }
         assert.equal(live.memory!.requestTokens, estimateInputTokens(payload.messages, payload.model));
         if (transportFails) throw new Error('offline failure');
-        return { status: 200, statusText: 'OK', headers: {}, config, data: { usage: { prompt_tokens: 10, completion_tokens: 5 },
-          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(input.submitted ? { accepted: true, feedback: 'Checked.' } : result) } }] } };
+        const content = JSON.stringify(input.submitted ? { accepted: true, feedback: 'Checked.' } : result);
+        const usage = { prompt_tokens: 10, completion_tokens: 5 };
+        if (payload.stream) {
+          const completion = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] };
+          const frames = [JSON.stringify(completion), JSON.stringify({ choices: [], usage }), '[DONE]'];
+          return { status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' }, config,
+            data: Readable.from(frames.map(frame => Buffer.from(`data: ${frame}\n\n`))) };
+        }
+        return { status: 200, statusText: 'OK', headers: {}, config, data: { usage,
+          choices: [{ finish_reason: 'stop', message: { content } }] } };
       };
       let launches = 0;
       const nativeTools = new ResearchToolsService(db, new QuoteService(db, undefined as never), {} as never, memory, library);

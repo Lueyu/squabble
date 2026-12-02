@@ -74,3 +74,23 @@ test('team execution retains exact friend identity and personality alongside rol
   assert.equal(teamCouncilMembers(saved)[0].avatar, 'news', 'changing the execution role cannot change appearance');
   assert.equal(teamCouncilMembers(context)[0].avatar, undefined, 'legacy snapshots retain their display fallback');
 });
+
+
+test('versioned summary receipts keep complete-document parsing while unversioned receipts keep legacy extraction', () => {
+  const data = { ok: true, executionPlan: { proposal: 'preserved' } };
+  const text = JSON.stringify(data);
+  for (const content of [text, '```json\n' + text + '\n```']) {
+    assert.deepEqual(parseSavedTeamResponse({ text: content, parserVersion: 'complete-json@1' }), data);
+  }
+  for (const content of ['Private explanation: ' + text, text + ' trailing explanation', text + ' ' + text,
+    '```json\n' + text, text.slice(0, -1)]) {
+    assert.throws(() => parseSavedTeamResponse({ text: content, parserVersion: 'complete-json@1' }), /LLM_INVALID_JSON/);
+    assert.throws(() => parseSavedTeamResponse({ text: content, data, parserVersion: 'complete-json@1' }), /LLM_INVALID_JSON/);
+  }
+  const legacyText = 'Historical explanation: ' + text;
+  assert.deepEqual(parseSavedTeamResponse({ text: legacyText }), data);
+  assert.deepEqual(parseSavedTeamResponse({ text: 'Historical unreadable text', data }), data);
+  assert.throws(() => parseSavedTeamResponse({ text, parserVersion: 'unknown-version' }), /LLM_INVALID_JSON/);
+  assert.throws(() => parseSavedTeamResponse({ text, parserVersion: 'complete-json@1', responseErrorCode: 'LLM_OUTPUT_REJECTED' }),
+    { message: 'LLM_OUTPUT_REJECTED' });
+});

@@ -386,9 +386,11 @@ test('model 429 retries in-step, persistent pre-execution 429/401 release budget
     settle: (owner, id, usage, failed) => dispatch.settle(owner, id, usage, failed),
   };
   let attempts = 0;
+  let rejection = () => Response.json({ error: { code: 'rate_limit_exceeded', message: 'Rate limit exceeded' } },
+    { status: 429, headers: { 'retry-after': '0' } });
   const exhaustedAdapter = new AiSdkModelAdapter(async () => {
     attempts += 1;
-    return new Response('rate limit exceeded', { status: 429, headers: { 'retry-after': '0' } });
+    return rejection();
   }, { retryBaseDelayMs: 1 });
   const exhaustedModel = new ModelStepService({
     getLlmConfig: async () => ({
@@ -407,15 +409,26 @@ test('model 429 retries in-step, persistent pre-execution 429/401 release budget
   assert.deepEqual(await runtime.execute({ ...f, modelRequest: f.request }), { status: 'failed', code: 'MODEL_RATE_LIMITED' });
   assert.equal(attempts, 3);
 
-  // Ambiguous socket reset must keep reservation and mark provider_unknown without retrying
   const payload = { holdings: [], cash: [], sourcePayloads: [] };
-  const unknownRun = await f.journal.create({
+  const createRun = () => f.journal.create({
     identity: { owner: f.owner, sessionId: String(f.scope.sessionId), cycleId: randomUUID(), revision: 1, memberId: 'm2', turn: 1, executionAttempt: 1 },
     driver: 'controlled',
     frozenInput: { version: 1, payload, payloadHash: canonicalHash(payload), datasets: [], datasetVersionIds: [] },
     policy: { loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false,
       sdkToolApproval: false, providerExecutedWrites: false, fallback: null, maxSteps: 6, maxTools: 24 },
   });
+  rejection = () => Response.json({ error: { code: 'invalid_api_key', message: 'Authentication failed' } }, { status: 401 });
+  const authRun = await createRun();
+  const priorAttempts = attempts;
+  assert.deepEqual(await runtime.execute({ ...f, runId: authRun.id, scope: { ...f.scope, runId: authRun.id }, modelRequest: f.request }),
+    { status: 'failed', code: 'MODEL_AUTH_FAILED' });
+  assert.equal(attempts - priorAttempts, 1);
+  const after401 = await budget.getUsage(f.owner);
+  assert.equal(after401.dayTokens, 0);
+  assert.equal(after401.reservedTokens, 0);
+
+  // Ambiguous socket reset must keep reservation and mark provider_unknown without retrying
+  const unknownRun = await createRun();
   let socketAttempts = 0;
   const socketModel = new ModelStepService({
     getLlmConfig: async () => ({
@@ -433,6 +446,16 @@ test('model 429 retries in-step, persistent pre-execution 429/401 release budget
   assert.equal(unknownResult.status, 'provider_unknown');
   assert.equal(socketAttempts, 1);
   assert.ok((await budget.getUsage(f.owner)).reservedTokens > 0, 'ambiguous transport keeps full reservation');
+
+  // A status and free-form error text alone cannot prove that inference never started.
+  rejection = () => new Response('rate limit exceeded', { status: 429 });
+  const ambiguousRun = await createRun();
+  const beforeText = await budget.getUsage(f.owner);
+  const beforeTextAttempts = attempts;
+  const ambiguous = await runtime.execute({ ...f, runId: ambiguousRun.id, scope: { ...f.scope, runId: ambiguousRun.id }, modelRequest: f.request });
+  assert.equal(ambiguous.status, 'provider_unknown');
+  assert.equal(attempts - beforeTextAttempts, 1);
+  assert.ok((await budget.getUsage(f.owner)).reservedTokens > beforeText.reservedTokens);
 }));
 
 test('final validation failure heals in one bounded step when model corrects output', async () => fixture(async f => {
@@ -674,6 +697,108 @@ test('integrated streaming gateway journals tools and all cache usage once acros
   assert.equal((await runtime.execute(input)).text, 'accepted-streamed-final');
   assert.equal(sends, 3); assert.equal(toolReads, 1);
   assert.equal((await f.client`select id from llm_budget_usage where owner=${f.owner}`).length, 2);
+}));
+
+
+test('terminal provider receipts settle once before parsing across live, recovered and accepted steps', async t => fixture(async f => {
+  await f.client`insert into users(id,username,password_hash) values(${f.owner},${f.owner.slice(0, 20)},'fixture')`;
+  const db = drizzle(f.client), budget = new LlmBudgetService(db), dispatch = new RuntimeDispatchService(budget, db);
+  let settlements = 0;
+  f.ports.dispatch = { reserve: async (tx, step) => {
+    const row = await budget.reserve(f.owner, { taskId: step.runId, purpose: 'terminal-fixture', model: step.model,
+      dispatchKey: step.dispatchKey, requestHash: step.requestHash, messages: [{ role: 'user', content: 'fixture' }],
+      providerBaseUrl: 'https://api.openai.com/v1', maxOutputTokens: 100 }, undefined, tx);
+    return { budgetId: row.id };
+  }, settle: async (...args) => { settlements++; await dispatch.settle(...args); } };
+  const config = { source: 'user' as const, baseUrl: 'https://api.openai.com/v1', fastModel: 'gpt-4.1', slowModel: 'gpt-4.1', apiKey: 'fixture' };
+  const usage = { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25, prompt_tokens_details: { cached_tokens: 4 } };
+  const content = '{"conclusion":"valid JSON"}';
+  const cases = [
+    { name: 'JSON filtered', format: 'json', finish: 'content_filter', content, code: 'MODEL_OUTPUT_REJECTED' },
+    { name: 'SSE filtered', format: 'sse', finish: 'content_filter', content, code: 'MODEL_OUTPUT_REJECTED' },
+    { name: 'ordinary JSON refusal with valid text', format: 'generate', refusal: 'denied', content, code: 'MODEL_OUTPUT_REJECTED' },
+    { name: 'SSE stop plus refusal', format: 'sse', refusal: 'denied', content, code: 'MODEL_OUTPUT_REJECTED' },
+    { name: 'JSON empty body', format: 'json', content: '', code: 'MODEL_EMPTY_RESPONSE' },
+    { name: 'SSE empty body', format: 'sse', content: '', code: 'MODEL_EMPTY_RESPONSE' },
+    { name: 'truncated output with valid JSON text', format: 'json', finish: 'length', content, code: 'MODEL_OUTPUT_LIMIT' },
+    { name: 'vendor JSON invalid choice with known usage', format: 'json', content: 42, code: 'MODEL_RESPONSE_INVALID' },
+    { name: 'ordinary JSON invalid choice with known usage', format: 'generate', content: 42, code: 'MODEL_RESPONSE_INVALID' },
+    { name: 'stored invalid vendor JSON before settlement', format: 'json', content: 42, stored: 'received', code: 'MODEL_RESPONSE_INVALID' },
+    { name: 'historically accepted filter without marker', format: 'json', finish: 'content_filter', content, stored: 'legacyAccepted', code: 'MODEL_OUTPUT_REJECTED' },
+    { name: 'stored empty receipt without marker', format: 'sse', content: '', stored: 'legacyReceived', code: 'MODEL_EMPTY_RESPONSE' },
+    { name: 'bad choice without usage', format: 'json', content: 42, unknown: 'missing' },
+    { name: 'truncated envelope after apparent usage', format: 'json', content: 42, unknown: 'truncated' },
+  ];
+  const original = await f.journal.read(f.owner, f.runId);
+  for (const [index, item] of cases.entries()) await t.test(item.name, async () => {
+    const run = await f.journal.create({ identity: { ...original.identity, executionAttempt: index + 2 } as never,
+      driver: 'controlled', frozenInput: original.frozenInput as never, policy: original.policy });
+    let sends = 0, validations = 0;
+    const priorSettlements = settlements;
+    const adapter = new AiSdkModelAdapter(async (_url, init) => {
+      sends++;
+      assert.equal(init?.method, 'POST');
+      assert.equal(JSON.parse(String(init.body)).stream, item.format === 'generate' ? undefined : true);
+      const finish = item.finish ?? 'stop';
+      const message = { content: item.content, ...(item.refusal ? { refusal: item.refusal } : {}) };
+      if (item.format === 'sse') {
+        const frame = (value: unknown) => 'data: ' + JSON.stringify(value) + '\n\n';
+        return new Response(frame({ id: 'sdk-receipt', model: 'gpt-4.1', created: 1,
+          choices: [{ index: 0, delta: message, finish_reason: finish }] }) + frame({ choices: [], usage }) + 'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } });
+      }
+      const body = JSON.stringify({ id: 'sdk-receipt', model: 'gpt-4.1', created: 1,
+        usage: item.unknown === 'missing' ? undefined : usage,
+        choices: [{ index: 0, message: { role: 'assistant', ...message }, finish_reason: finish }] });
+      return new Response(item.unknown === 'truncated' ? body.slice(0, -1) : body,
+        { headers: { 'content-type': typeof item.content === 'number' ? 'application/vnd.fixture.completion+json; charset=UTF-8' : 'application/json' } });
+    });
+    const model = new ModelStepService({ getLlmConfig: async () => config }, adapter);
+    const request = { ...f.request, ...await model.resolve(f.owner, 'model', 'fast') };
+    const runtime = new ResearchRuntimeService(f.journal, model, f.invocations, f.ports);
+    const input = { owner: f.owner, runId: run.id, scope: { ...f.scope, runId: run.id }, modelRequest: request,
+      ...(item.format !== 'generate' ? { streamObserver: {} } : {}),
+      validateFinal: async () => { validations++; } };
+    if (item.stored) {
+      const lease = (await f.journal.claim(f.owner, run.id))!;
+      const stepRequest = runtime.initialRequest(request, original.frozenInput);
+      const { step } = await f.journal.beginStep(f.owner, run.id, lease.token, { index: 0, model: request.model, request: stepRequest },
+        (tx, identity) => f.ports.dispatch.reserve(tx, { ...identity, owner: f.owner, runId: run.id, request: stepRequest, model: request.model }));
+      const saved = await model.stream(stepRequest);
+      assert.equal(saved.responseErrorCode, item.code);
+      if (item.stored.startsWith('legacy')) delete saved.responseErrorCode;
+      await f.journal.receive(f.owner, run.id, step.id, saved);
+      if (item.stored === 'legacyAccepted') {
+        await f.ports.dispatch.settle(f.owner, step.budgetId!, saved.usage);
+        await f.journal.recordParse(f.owner, run.id, step.id, true, null, { leaseToken: lease.token });
+        await f.journal.accept(f.owner, run.id, lease.token);
+      }
+      await f.journal.release(f.owner, run.id, lease.token);
+    }
+    for (let replay = 0; replay < 2; replay++) {
+      assert.deepEqual(await runtime.execute(input), item.unknown ? { status: 'provider_unknown' } : { status: 'failed', code: item.code });
+      assert.equal(sends, 1);
+      assert.equal(validations, 0);
+      assert.equal(settlements - priorSettlements, 1);
+    }
+    const savedRun = await f.journal.read(f.owner, run.id);
+    assert.equal(savedRun.steps.length, 1);
+    const rows = await f.client`select status,charged_tokens,cached_input_tokens,cost_usd from llm_budget_usage where task_id=${run.id}`;
+    assert.equal(rows.length, 1);
+    if (item.unknown) {
+      assert.equal(savedRun.steps[0].responseEnc, null);
+      assert.equal(rows[0].status, 'failed_unknown');
+      assert.ok(Number(rows[0].charged_tokens) > 0);
+      return;
+    }
+    const receipt = await f.journal.response(f.owner, run.id, savedRun.steps[0].id) as ModelStepResult;
+    if (!item.stored?.startsWith('legacy')) assert.equal(receipt.responseErrorCode, item.code);
+    assert.deepEqual(receipt.usage, { inputTokens: 20, outputTokens: 5, totalTokens: 25, cachedInputTokens: 4 });
+    assert.equal(rows[0].status, 'completed');
+    assert.equal(Number(rows[0].charged_tokens), 25);
+    assert.equal(Number(rows[0].cached_input_tokens), 4);
+    assert.ok(Number(rows[0].cost_usd) > 0);
+  });
 }));
 
 test('f68e779 initial request and saved step replay in legacy order without another send or losing HITL', async () => fixture(async f => {

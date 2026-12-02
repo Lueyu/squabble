@@ -5,7 +5,7 @@ import type { JSONSchema7, ToolSet } from 'ai';
 import axios from 'axios';
 import { Readable } from 'node:stream';
 import { streamText } from 'ai';
-import { VisibleTextTiming, readGatewayErrorBody } from './model-stream';
+import { MAX_BUFFERED_MODEL_BYTES, VisibleTextTiming, isJsonResponseMediaType, readBoundedResponseText, readGatewayErrorBody } from './model-stream';
 import type { ModelStreamObserver } from './model-step.interface';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { jsonActionMessages } from './model-step.messages';
@@ -14,7 +14,7 @@ import { isUnbilledGatewayRejection } from './gateway-response';
 import { GatewayCircuitOpen, GatewayResilience, modelGateway, parseRetryAfterMs, retryDelayMs, sleepWithAbort } from './gateway-resilience';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
 import { validateAgentToolDescriptor } from '../../common/agent-contract';
-import { ModelStepTransportError, type ModelStepConnection, type ModelStepRequest, type ModelStepResult } from './model-step.interface';
+import { ModelStepTransportError, modelStepResponseError, type ModelStepConnection, type ModelStepRequest, type ModelStepResult, type ModelStepUsage } from './model-step.interface';
 
 export { ModelStepTransportError } from './model-step.interface';
 
@@ -23,6 +23,28 @@ export interface ModelStepRetryOptions {
   maxRetries?: number;
 }
 
+
+interface WireReceipt {
+  id?: unknown; model?: unknown; usage?: unknown;
+  choices?: Array<{ finish_reason?: string; message?: { refusal?: unknown }; delta?: { refusal?: unknown } }>;
+}
+
+function providerRefused(choice?: NonNullable<WireReceipt['choices']>[number]): boolean {
+  const refusal = choice?.message?.refusal ?? choice?.delta?.refusal;
+  return refusal != null && refusal !== '' || ['content_filter', 'content-filter', 'safety', 'refusal'].includes(choice?.finish_reason ?? '');
+}
+
+function validatedUsage(raw: unknown): ModelStepUsage | null {
+  const usage = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, raw);
+  if (!usage.known) return null;
+  const { inputTokens, outputTokens, chargedTokens, known: _known, ...details } = usage;
+  return { inputTokens, outputTokens, totalTokens: chargedTokens, ...details };
+}
+
+function withTerminalOutcome(receipt: ModelStepResult, refused: boolean): ModelStepResult {
+  const code = refused ? 'MODEL_OUTPUT_REJECTED' : modelStepResponseError(receipt);
+  return code ? { ...receipt, responseErrorCode: code } : receipt;
+}
 
 function isPreSocketUrlError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -40,7 +62,7 @@ export const publicModelFetch: typeof fetch = async (input, init) => {
     url: url.toString(), method: init?.method ?? 'POST', data: init?.body,
     headers: Object.fromEntries(headers.entries()), httpsAgent: publicHttpsAgent(),
     proxy: false, maxRedirects: 0, validateStatus: () => true, responseType: 'arraybuffer',
-    maxContentLength: 512_000, maxBodyLength: 512_000, timeout: 60_000,
+    maxContentLength: MAX_BUFFERED_MODEL_BYTES, maxBodyLength: 512_000, timeout: 60_000,
     signal: init?.signal ?? undefined,
   });
   const responseHeaders = new Headers();
@@ -173,14 +195,27 @@ export class AiSdkModelAdapter {
     let outcome: 'success' | 'failure' = 'failure';
     const gatewayTiming = { queueMs: 0, retryCount: 0, beforeSend: () => timing.dispatch(),
       hold: (lease: Awaited<ReturnType<GatewayResilience['acquire']>>) => { heldLease = lease; } };
+    const send = this.buildStepFetch(signal, gatewayTiming);
+    // streamText selects the SSE parser before dispatch. Switch only on our own
+    // format signal, after the same response has passed the generate decoder.
+    const bufferedComplete = new Error('MODEL_BUFFERED_RESPONSE_COMPLETE');
+    let bufferedResult: ModelStepResult | undefined;
     const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey,
-      fetch: this.buildStepFetch(signal, gatewayTiming) });
+      fetch: async (url, init) => {
+        const response = await send(url, init);
+        if (!isJsonResponseMediaType(response.headers.get('content-type'))) return response;
+        const bodySignal = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
+        bufferedResult = await this.generateWithFetch(request, connection, baseURL, async () => response, bodySignal);
+        bodySignal.throwIfAborted();
+        throw bufferedComplete;
+      } });
     const messages = request.jsonActionMode ? jsonActionMessages(request) : request.messages;
     const cacheBoundary = messages.flatMap((message, index) => message.role === 'system' ? [index] : []).at(-1);
     const preparedMessages = request.promptCaching && resolveModelCapabilities(request.model).supportsPromptCaching
       ? messages.map((message, index) => index === cacheBoundary
         ? { ...message, providerOptions: { ...message.providerOptions, openaiCompatible: { cache_control: { type: 'ephemeral' } } } } : message)
       : messages;
+    let refused = false;
     let mixedTokens = Boolean(request.jsonActionMode || observer?.outputTokenBasis !== 'visible_text'), outputTokens: number | null = null;
     try {
       signal?.throwIfAborted();
@@ -188,14 +223,22 @@ export class AiSdkModelAdapter {
         messages: preparedMessages,
         allowSystemInMessages: true, tools: request.jsonActionMode || !Object.keys(tools).length ? undefined : tools,
         ...(request.toolChoice && !request.jsonActionMode && Object.keys(tools).length ? { toolChoice: request.toolChoice } : {}),
+        includeRawChunks: true,
         onError: () => { /* The fullStream error is handled below without logging private provider data. */ },
         maxRetries: 0, stopWhen: stepCountIs(1), abortSignal: signal,
         timeout: request.timeoutMs ?? 60_000, maxOutputTokens: request.maxOutputTokens ?? 4096 });
       for await (const part of result.fullStream) {
         signal?.throwIfAborted();
-        if (part.type === 'error') throw part.error;
+        if (part.type === 'error') {
+          if (part.error === bufferedComplete && bufferedResult) {
+            outcome = 'success';
+            return bufferedResult;
+          }
+          throw part.error;
+        }
         if (part.type === 'abort') throw new Error('MODEL_STREAM_ABORTED');
-        if (part.type === 'text-delta') {
+        if (part.type === 'raw') refused ||= providerRefused((part.rawValue as WireReceipt | null)?.choices?.[0]);
+        if (!refused && part.type === 'text-delta') {
           const visible = observer?.onText ? await observer.onText(part.text) : part.text;
           timing.visible(typeof visible === 'string' ? visible : '');
         }
@@ -207,16 +250,11 @@ export class AiSdkModelAdapter {
       const [usage, calls, text, finishReason, response] = await Promise.all([
         result.usage, result.toolCalls, result.text, result.finishReason, result.response]);
       signal?.throwIfAborted();
-      const accounted = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, usage.raw);
-      outputTokens = accounted.known ? accounted.outputTokens : null;
-      if (usage.outputTokenDetails?.reasoningTokens || accounted.reasoningTokens) mixedTokens = true;
-      const normalized = accounted.known ? { inputTokens: accounted.inputTokens, outputTokens: accounted.outputTokens,
-        totalTokens: accounted.chargedTokens,
-        ...(accounted.cachedInputTokens !== undefined ? { cachedInputTokens: accounted.cachedInputTokens } : {}),
-        ...(accounted.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens: accounted.cacheCreationInputTokens } : {}),
-        ...(accounted.reasoningTokens !== undefined ? { reasoningTokens: accounted.reasoningTokens } : {}) } : null;
+      const normalized = validatedUsage(usage.raw);
+      outputTokens = normalized?.outputTokens ?? null;
+      if (usage.outputTokenDetails?.reasoningTokens || normalized?.reasoningTokens) mixedTokens = true;
       outcome = 'success';
-      return { text, finishReason, providerRequestId: response.id ?? null, reportedModel: response.modelId,
+      return withTerminalOutcome({ text, finishReason, providerRequestId: response.id ?? null, reportedModel: response.modelId,
         usage: normalized,
         toolCalls: calls.map(call => {
           if (call.providerExecuted) throw new Error('MODEL_PROVIDER_EXECUTED_TOOL_FORBIDDEN');
@@ -225,7 +263,7 @@ export class AiSdkModelAdapter {
             return { id: call.toolCallId, toolId: request.catalog.aliases[call.toolName] ?? call.toolName, arguments: {}, invalid: true };
           }
           return { id: call.toolCallId, toolId: request.catalog.aliases[call.toolName] ?? call.toolName, arguments: args as Record<string, unknown> };
-        }) };
+        }) }, refused);
     } catch (error) {
       if (error instanceof ModelStepTransportError || isPreSocketUrlError(error)) throw error;
       if (error && typeof error === 'object' && 'cause' in error && error.cause instanceof ModelStepTransportError) throw error.cause;
@@ -240,6 +278,12 @@ export class AiSdkModelAdapter {
   }
 
   async generate(request: ModelStepRequest, connection: ModelStepConnection, signal?: AbortSignal): Promise<ModelStepResult> {
+    const baseURL = this.testFetch ? connection.baseUrl : await normalizePublicLlmBaseUrl(connection.baseUrl);
+    return this.generateWithFetch(request, connection, baseURL, this.buildStepFetch(signal), signal);
+  }
+
+  private async generateWithFetch(request: ModelStepRequest, connection: ModelStepConnection, baseURL: string,
+    fetchResponse: typeof fetch, signal?: AbortSignal): Promise<ModelStepResult> {
     const tools: ToolSet = {};
     const names = new Set<string>();
     for (const raw of request.catalog.descriptors) {
@@ -250,9 +294,15 @@ export class AiSdkModelAdapter {
       tools[alias] = { description: descriptor.description,
         inputSchema: jsonSchema(descriptor.inputSchema as JSONSchema7) };
     }
-    const baseURL = this.testFetch ? connection.baseUrl : await normalizePublicLlmBaseUrl(connection.baseUrl);
+    // Keep the complete, bounded wire text until schema validation has finished. A
+    // rejected choice can still contain independently verifiable billing evidence.
+    let receivedBody: string | undefined;
     const provider = createOpenAICompatible({ name: 'controlled-runtime', baseURL, apiKey: connection.apiKey,
-      fetch: this.buildStepFetch(signal) });
+      fetch: async (url, init) => {
+        const response = await fetchResponse(url, init);
+        receivedBody = await readBoundedResponseText(response.body, MAX_BUFFERED_MODEL_BYTES, init?.signal ?? signal);
+        return new Response(receivedBody, { status: response.status, headers: response.headers });
+      } });
     const hasTools = !request.jsonActionMode && Object.keys(tools).length > 0;
     const messages = request.jsonActionMode ? jsonActionMessages(request) : request.messages;
     const systemIndexes = messages.flatMap((message, index) => message.role === 'system' ? [index] : []);
@@ -273,34 +323,29 @@ export class AiSdkModelAdapter {
         abortSignal: signal, timeout: request.timeoutMs ?? 60_000,
         maxOutputTokens: request.maxOutputTokens ?? 4096 });
     } catch (error) {
+      if (receivedBody !== undefined && !signal?.aborted) {
+        let body: WireReceipt | null = null;
+        try { body = JSON.parse(receivedBody); } catch { /* Incomplete JSON cannot establish usage. */ }
+        const usage = validatedUsage(body?.usage);
+        if (usage) return { text: '', toolCalls: [], finishReason: 'error', usage,
+          responseErrorCode: providerRefused(body?.choices?.[0]) ? 'MODEL_OUTPUT_REJECTED' : 'MODEL_RESPONSE_INVALID',
+          providerRequestId: typeof body.id === 'string' ? body.id : null,
+          ...(typeof body.model === 'string' ? { reportedModel: body.model } : {}) };
+      }
       if (error instanceof ModelStepTransportError || isPreSocketUrlError(error)) throw error;
       if (error && typeof error === 'object' && 'cause' in error && error.cause instanceof ModelStepTransportError) {
         throw error.cause;
       }
       throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', cause: error });
     }
-    const body = result.response.body as { usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } } | undefined;
-    const accounted = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, body?.usage);
-    const usage = accounted.known && body?.usage && 'input_tokens' in body.usage ? { inputTokens: accounted.inputTokens, outputTokens: accounted.outputTokens, totalTokens: accounted.chargedTokens } : body?.usage ? { inputTokens: body.usage.prompt_tokens, outputTokens: body.usage.completion_tokens,
-      totalTokens: body.usage.total_tokens } : result.usage;
-    const token = (value: number | undefined): number | null =>
-      Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000 ? value : null;
-    const normalizedUsage = { inputTokens: token(usage.inputTokens), outputTokens: token(usage.outputTokens),
-      totalTokens: token(usage.totalTokens) };
-    if (usage.totalTokens === undefined && normalizedUsage.inputTokens !== null && normalizedUsage.outputTokens !== null) {
-      normalizedUsage.totalTokens = token(normalizedUsage.inputTokens + normalizedUsage.outputTokens);
-    }
-    // Compatible providers sometimes use zero-filled placeholders. A request
-    // containing messages cannot have zero input tokens; keep its charge unknown.
-    const validUsage = normalizedUsage.inputTokens !== null && normalizedUsage.inputTokens > 0
-      && (normalizedUsage.totalTokens === null || normalizedUsage.totalTokens >= normalizedUsage.inputTokens
-        + (normalizedUsage.outputTokens ?? 0));
-    return {
+    const body = result.response.body as WireReceipt | undefined;
+    const usage = validatedUsage(body?.usage);
+    // Keep the reported completion count separate from a larger billed total.
+    if (usage && body?.usage && typeof body.usage === 'object' && 'prompt_tokens' in body.usage && 'completion_tokens' in body.usage
+      && typeof body.usage.completion_tokens === 'number') usage.outputTokens = body.usage.completion_tokens;
+    return withTerminalOutcome({
       text: result.text, finishReason: result.finishReason, providerRequestId: result.response.id ?? null, reportedModel: result.response.modelId,
-      usage: validUsage ? { ...normalizedUsage,
-        ...(accounted.cachedInputTokens !== undefined ? { cachedInputTokens: accounted.cachedInputTokens } : {}),
-        ...(accounted.reasoningTokens !== undefined ? { reasoningTokens: accounted.reasoningTokens } : {}),
-        ...(accounted.cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens: accounted.cacheCreationInputTokens } : {}) } : null,
+      usage,
       toolCalls: result.toolCalls.map(call => {
         if (call.providerExecuted) throw new Error('MODEL_PROVIDER_EXECUTED_TOOL_FORBIDDEN');
         const toolId = request.catalog.aliases[call.toolName] ?? call.toolName;
@@ -310,6 +355,6 @@ export class AiSdkModelAdapter {
         }
         return { id: call.toolCallId, toolId, arguments: args as Record<string, unknown> };
       }),
-    };
+    }, providerRefused(body?.choices?.[0]));
   }
 }

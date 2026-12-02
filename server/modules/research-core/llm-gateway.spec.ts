@@ -561,3 +561,37 @@ test('production work and ordinary summary dispatch task-specific strict registr
   } finally { axios.defaults.adapter = original; }
   }
 });
+
+
+test('damaged JSON and root-only diagnostics keep one paid receipt without field repair', async () => {
+  const original = axios.defaults.adapter;
+  try {
+    const schema = z.object({ answer: z.string() }).strict();
+    const cases = [
+      { content: '{"answer":', schema },
+      { content: 'private damaged provider document', schema },
+      { content: 'null', schema },
+      { content: '{"answer":"wait","private-extra":true}', schema },
+      { content: '{"answer":"wait"}', schema: schema.refine(() => false, 'private refinement message') },
+    ];
+    for (const scenario of cases) {
+      const f = fixture(); let calls = 0;
+      const receipts: Array<{ content: string; totalTokens: number; usageKnown?: boolean }> = [];
+      axios.defaults.adapter = async config => { calls++; return response(config, scenario.content); };
+      await assert.rejects(f.service.chatFastJSON(messages, 'owner', {
+        taskId: 'damaged-receipt', structuredOutput: { name: 'decision', schema: scenario.schema, repair: true },
+        onResponseReceived: async receipt => { receipts.push(receipt); },
+      }), error => {
+        assert.match(String(error), /LLM_INVALID_JSON/);
+        assert.doesNotMatch(String(error), /private|answer|refinement/);
+        return true;
+      });
+      assert.equal(calls, 1, 'Only identifiable field failures can authorize a charged schema repair');
+      assert.equal(f.reservations.length, 1);
+      assert.equal(f.settlements.length, 1);
+      assert.equal(f.settlements[0].failed, false, 'A completed invalid document retains its measured charge');
+      assert.deepEqual(receipts.map(receipt => [receipt.content, receipt.totalTokens, receipt.usageKnown]),
+        [[scenario.content, 12, true]], 'The exact original response remains available for local reparse');
+    }
+  } finally { axios.defaults.adapter = original; }
+});

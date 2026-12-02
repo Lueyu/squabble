@@ -36,6 +36,10 @@ LlmService updates its correlated `model-attempt` span. ModelStep observations u
 
 ## Data flow
 
+When a provider accepts `stream: true` and replies with `application/json` or an application subtype ending in `+json`, both the SDK adapter and `LlmService` read that response under the original provider slot, up to 512,000 bytes. The ordinary completion decoder and receipt path handle the result. This uses one provider POST and produces no preview. First and last visible text times, TTFT and TPOT are null. A `text/event-stream` reply continues to publish visible text before completion.
+
+The controlled runtime settles provider usage before inspecting a final answer or executing tools. Refusal, output limits, invalid terminal states and empty final text end the step. The encrypted receipt preserves the failure for recovery. Older receipts are checked against their stored finish reason, tool calls and text. A complete JSON envelope with an invalid choice can still establish its charge through independently validated usage. Incomplete envelopes keep the conservative reservation.
+
 The event buffer is a read-only projection of authorized research activity. Existing research dispatch, model/tool budgets, frozen source authority, receipt acceptance and publication retain their decisions. Strategy application, channel publication and real/paper ledger writers keep their existing authority.
 
 ```mermaid

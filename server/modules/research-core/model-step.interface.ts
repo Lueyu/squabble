@@ -63,7 +63,11 @@ export interface ModelStepUsage {
   reasoningTokens?: number | null;
   cacheCreationInputTokens?: number | null;
 }
+export type ModelStepResponseError = 'MODEL_OUTPUT_REJECTED' | 'MODEL_OUTPUT_LIMIT' | 'MODEL_EMPTY_RESPONSE' | 'MODEL_RESPONSE_INVALID';
+
 export interface ModelStepResult {
+  /** Stored with the encrypted receipt so replay observes the same terminal outcome. */
+  responseErrorCode?: ModelStepResponseError;
   text: string;
   toolCalls: Array<RuntimeToolCall & { invalid?: boolean }>;
   finishReason: string;
@@ -71,6 +75,20 @@ export interface ModelStepResult {
   providerRequestId: string | null;
   reportedModel?: string;
 }
+export function modelStepResponseError(receipt: ModelStepResult): ModelStepResponseError | undefined {
+  if (receipt.responseErrorCode) return receipt.responseErrorCode;
+  // Receipts written before responseErrorCode carry the SDK's normalized finish reason.
+  switch (receipt.finishReason) {
+    case 'content-filter': case 'content_filter': case 'safety': case 'refusal': return 'MODEL_OUTPUT_REJECTED';
+    case 'length': return 'MODEL_OUTPUT_LIMIT';
+    case 'stop':
+      return receipt.text?.trim() || receipt.toolCalls.length ? undefined : 'MODEL_EMPTY_RESPONSE';
+    case 'tool-calls': case 'tool_calls': case 'function_call':
+      return receipt.toolCalls.length ? undefined : 'MODEL_RESPONSE_INVALID';
+    default: return 'MODEL_RESPONSE_INVALID';
+  }
+}
+
 export interface ModelStepConnection { baseUrl: string; apiKey: string }
 /** Volatile instrumentation must never enter the durable request hash. */
 export interface StepObservation {

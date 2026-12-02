@@ -36,7 +36,7 @@ import type { MemoryContextInventory } from '../../../shared/research-memory.int
 import { threadPromptContext, isPortfolioThread, hasThreadContext } from './council.thread';
 import { assertCouncilRosterMember, readCouncilRosterMemory } from './council.roster';
 import { CouncilToolRuntimeService, ResearchRuntimeSuspended } from './council-tool-runtime.service';
-import { parseSavedTeamResponse } from './council.team';
+import { parseSavedTeamResponse, TEAM_SUMMARY_PARSER_VERSION } from './council.team';
 
 type Session = typeof councilSessions.$inferSelect;
 export interface WorkflowOutput { delivery?: ResearchDelivery; review?: { accepted: boolean; feedback: string };
@@ -443,12 +443,17 @@ export class CouncilWorkflowExecutor {
         throw error;
       }
     } else {
-      const options = { promptVersion: (review ? registeredPrompt('council.workflow-review') : registeredWorkflowPrompt(task.key)).promptVersion, streamObserver: review ? undefined : new CouncilStreamService(db).observer(row.owner, row.id, row.revision, member.id, () => this.deps.validateReferences?.(row)),
-        ...(review ? { structuredOutput: { name: batch.length ? 'research_batch_review' : 'research_review', schema: batch.length ? researchBatchReviewSchema : researchReviewSchema, repair: true, schemaInMessages: true } }
-          : !(teamContext && task.key === 'summary') ? { structuredOutput: { name: deliverySchemaName, schema: deliverySchema, repair: true, schemaInMessages: true } } : {}),
+      // Team attempts own paid retry authority and their saved response.
+      // An implicit schema repair would bypass that authority and replace the receipt.
+      const options = {
+        promptVersion: (review ? registeredPrompt('council.workflow-review') : registeredWorkflowPrompt(task.key)).promptVersion,
+        streamObserver: review ? undefined : new CouncilStreamService(db).observer(row.owner, row.id, row.revision, member.id, () => this.deps.validateReferences?.(row)),
+        ...(review ? { structuredOutput: { name: batch.length ? 'research_batch_review' : 'research_review', schema: batch.length ? researchBatchReviewSchema : researchReviewSchema, repair: !teamContext, schemaInMessages: true } }
+          : !(teamContext && task.key === 'summary') ? { structuredOutput: { name: deliverySchemaName, schema: deliverySchema, repair: !teamContext, schemaInMessages: true } } : {}),
         taskId: row.taskId, purpose: `council:${task.key}:${attempt.kind}:${member.id}`, maxOutputTokens: review ? batch.length ? 1000 : 600 : 2400,
         ...(teamContext ? { onResponseReceived: async (response: { content: string; totalTokens: number; usageKnown?: boolean; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }) => {
           await this.deps.store.markRemote(row, task, attempt.id, { savedResponse: { text: response.content,
+            ...(task.key === 'summary' && !review ? { parserVersion: TEAM_SUMMARY_PARSER_VERSION } : {}),
             ...(response.responseErrorCode ? { responseErrorCode: response.responseErrorCode } : {}),
             ...(response.schemaName ? { schemaName: response.schemaName, strictJsonSchema: response.strictJsonSchema } : {}) },
             tokens: response.totalTokens, externalUsageUnknown: response.usageKnown === false });

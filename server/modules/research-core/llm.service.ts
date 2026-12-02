@@ -1,7 +1,7 @@
 import { registeredPrompt } from './prompt-registry';
-import { VisibleTextTiming, consumeCompletionStream } from './model-stream';
+import { MAX_BUFFERED_MODEL_BYTES, VisibleTextTiming, consumeCompletionStream, isJsonResponseMediaType, readBoundedResponseText } from './model-stream';
 import type { ModelStreamObserver } from './model-step.interface';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 /** Per-user completion gateway. Every transport has a reservation; ambiguous outcomes are never resent. */
 import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -349,7 +349,7 @@ export class LlmService {
           const guardMs = Math.floor(performance.now() - guardStarted);
           const assemblyStarted = performance.now();
           const span: TelemetrySpanRecord = { ...callSpan, id: `model:${reservation.id}`, parentId: callId,
-            kind: 'model', name: 'model-attempt', model, startedAt: attemptStartedAt, attempt: attempt + attemptOffset + 1 };
+            kind: 'model', name: 'model-attempt', startedAt: attemptStartedAt, attempt: attempt + attemptOffset + 1 };
           captureTelemetry(this.telemetry, userId, span);
           const outputLimit = reservation.omitOutputLimit ? {} : /^(?:o[1-9](?:-|$)|gpt-5(?:[.-]|$))/u.test(model)
             ? { max_completion_tokens: reservation.maxOutputTokens }
@@ -393,32 +393,39 @@ export class LlmService {
                 throw new ProviderHttpError(response.status, unbilled, parseRetryAfterMs(response.headers?.['retry-after']));
               }
               acceptedResponse = true;
-              let content = '', finish: string | null = null, refusal: unknown;
-              result = {};
-              try {
-                await consumeCompletionStream(response.data, async chunk => {
-                  options.signal?.throwIfAborted();
-                  if (chunk.model) result.model = chunk.model;
-                  if (chunk.usage) {
-                    result.usage = chunk.usage;
-                    if (chunk.usage.completion_tokens_details?.reasoning_tokens) mixedTokens = true;
-                  }
-                  for (const choice of chunk.choices ?? []) {
-                    if ((choice.index ?? 0) !== 0) continue;
-                    if (choice.delta?.reasoning_content || choice.delta?.tool_calls?.length) mixedTokens = true;
-                    if (choice.delta?.refusal !== undefined && choice.delta.refusal !== null && choice.delta.refusal !== '') refusal = choice.delta.refusal;
-                    if (choice.delta?.content) {
-                      content += choice.delta.content;
-                      const visible = await options.streamObserver!.onText?.(choice.delta.content);
-                      visibleTiming.visible(typeof visible === 'string' ? visible : '');
+              if (isJsonResponseMediaType(response.headers?.['content-type'])) {
+                const bytes = Readable.toWeb(response.data, { strategy: { highWaterMark: 0 } }) as ReadableStream<Uint8Array>;
+                const text = await readBoundedResponseText(bytes, MAX_BUFFERED_MODEL_BYTES, options.signal);
+                result = JSON.parse(text);
+              } else {
+                let content = '', finish: string | null = null, refusal: unknown;
+                result = {};
+                try {
+                  await consumeCompletionStream(response.data, async chunk => {
+                    options.signal?.throwIfAborted();
+                    if (chunk.model) result.model = chunk.model;
+                    if (chunk.usage) {
+                      result.usage = chunk.usage;
+                      if (chunk.usage.completion_tokens_details?.reasoning_tokens) mixedTokens = true;
                     }
-                    if (choice.finish_reason) finish = choice.finish_reason;
-                  }
-                }, options.signal);
-                await options.streamObserver.flush?.();
-                if (!finish) throw new Error('MODEL_STREAM_INCOMPLETE');
-                result.choices = [{ message: { content, refusal }, finish_reason: finish }];
-              } finally { response.data.destroy(); }
+                    for (const choice of chunk.choices ?? []) {
+                      if ((choice.index ?? 0) !== 0) continue;
+                      if (choice.delta?.reasoning_content || choice.delta?.tool_calls?.length) mixedTokens = true;
+                      if (choice.delta?.refusal !== undefined && choice.delta.refusal !== null && choice.delta.refusal !== '') refusal = choice.delta.refusal;
+                      if (choice.delta?.content) {
+                        content += choice.delta.content;
+                        const visible = await options.streamObserver!.onText?.(choice.delta.content);
+                        visibleTiming.visible(typeof visible === 'string' ? visible : '');
+                      }
+                      if (choice.finish_reason) finish = choice.finish_reason;
+                    }
+                  }, options.signal);
+                  const flushed = await options.streamObserver.flush?.();
+                  visibleTiming.visible(typeof flushed === 'string' ? flushed : '');
+                  if (!finish) throw new Error('MODEL_STREAM_INCOMPLETE');
+                  result.choices = [{ message: { content, refusal }, finish_reason: finish }];
+                } finally { response.data.destroy(); }
+              }
             } else {
               const response = await axios.post<ProviderChatPayload>(
                 `${baseUrl}/chat/completions`,
@@ -673,9 +680,9 @@ export class LlmService {
         errorCode: valid ? null : 'LLM_INVALID_JSON', attempt: repair + 1, traceId: null,
       });
       if (valid) return { data: parsed.data, tokens, ...(known === undefined ? {} : { tokensKnown: known }) };
-      // Strict-decoding failures, unknown usage and legacy untyped callers
-      // never authorize another paid generation.
-      if (!output?.repair || result.supportsJsonSchema !== false || result.usageKnown !== true || repair) throw new ModelResponseError('LLM_INVALID_JSON');
+      // Only explicit field-level failures authorize a repair. Syntax/root failures,
+      // strict-decoding failures, unknown usage and untyped calls keep their receipt without another generation.
+      if (!output?.repair || !parsed.fieldErrorsOnly || result.supportsJsonSchema !== false || result.usageKnown !== true || repair) throw new ModelResponseError('LLM_INVALID_JSON');
       packed = [...packed, { role: 'assistant', content: result.content }, { role: 'user',
         content: `Repair the output once. Keep supported facts unchanged. Field diagnostics: ${parsed.diagnostics.join('; ')}. Return the complete JSON document matching the contract.` }];
     }
