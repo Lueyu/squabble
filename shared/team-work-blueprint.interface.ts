@@ -58,3 +58,4 @@ export interface CompiledBlueprint {
   nonParticipatingRoleIds: string[];
   blueprintHash: string;
 }
+export type TeamBlueprintProposalSource = 'llm' | 'llm_repaired' | 'deterministic_fallback';

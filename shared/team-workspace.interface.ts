@@ -152,6 +152,25 @@ export interface TeamWorkPlanPreviewResult {
   warnings: import('./team-work-blueprint.interface').BlueprintDiagnostic[];
   requestKey: string;
 }
+/** Bounded dynamic DAG proposal; never mutates draft/published state or dispatches a commission. */
+export interface TeamWorkPlanProposeInput {
+  requestKey: string;
+  expectedSemanticRevision: number;
+  objective: string;
+  ticker?: string;
+  expectedSummaryOutput?: string;
+  config?: TeamSemanticConfig;
+  allowFallback?: boolean;
+}
+export interface TeamWorkPlanProposeResult {
+  source: import('./team-work-blueprint.interface').TeamBlueprintProposalSource;
+  blueprint: import('./team-work-blueprint.interface').TeamWorkBlueprint;
+  proposedConfig: TeamSemanticConfig;
+  preview: TeamWorkPlanPreviewResult;
+  repairDiagnostics: import('./team-work-blueprint.interface').BlueprintDiagnostic[];
+  fallbackReason: string | null;
+  requestKey: string;
+}
 export interface TeamMemberSnapshot {
   /** Appearance frozen for this commission; legacy snapshots keep their role fallback. */
   avatar?: import('./animal-avatar').AnimalAvatarId;

@@ -14,7 +14,7 @@ Squabble 的主线是一款智能投资助手：理解持仓，多位研究者�
 怎样把原来的会话、成员、轮次或 DAG `workKey` 节点、私有证据与当前权限绑定到运行器，再看
 [ResearchRuntimeService](../server/modules/research-runtime/research-runtime.service.ts)
 的单步循环和 [RuntimeJournalService](../server/modules/research-runtime/runtime-journal.service.ts)
-的派发、结果回执与恢复。团队与工作流 DAG 中的 `work` 节点同样走受限持久化工具环（按节点 `allowedToolIds` 与授权版本过滤，支持 `toolMode: 'prefetch'` 回退；离线 A/B 对比见 [w1-dag-tool-loop-ab.md](benchmarks/w1-dag-tool-loop-ab.md)）。模型适配留在 research-core；AI SDK 只发送一次请求，
+的派发、结果回执与恢复。团队与工作流 DAG 中的 `work` 节点同样走受限持久化工具环（按节点 `allowedToolIds` 与授权版本过滤，支持 `toolMode: 'prefetch'` 回退；离线 A/B 对比见 [w1-dag-tool-loop-ab.md](benchmarks/w1-dag-tool-loop-ab.md)）；动态分工规划由 [TeamBlueprintPlannerService](../server/modules/teams/team-blueprint-planner.service.ts) 与 [council.planner.ts](../server/modules/council/council.planner.ts) 经纯静态编译器守卫、单次诊断自修与确定性静态回退生成只读预览，由人工确认后再进入执行（见 [ADR 0002](adr/0002-bounded-dag-planning.md)）。模型适配留在 research-core；AI SDK 只发送一次请求，
 审批、重试决定和工具执行由持久化运行器统一掌握（[ControlledRuntimeDriver](../server/modules/research-runtime/drivers/README.md)，设计取舍见 [ADR 0001](adr/0001-custom-durable-tool-loop.md)）。
 
 外接能力从 [ToolConnectionsService](../server/modules/tool-connections/tool-connections.service.ts)
