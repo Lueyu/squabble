@@ -72,3 +72,5 @@ node node_modules/tsx/dist/cli.mjs --tsconfig tsconfig.node.json scripts/benchma
 ```
 
 Keep the default pairs/poll interval for final evidence. Full gates and performance runs are scheduled by the integration owner.
+
+The integrated full fixture also observes B3's independent cancellation timer: actual `journal.read` and production continuation calls outside `ResearchRuntimeService.guard` are included in the per-step SQL/interval unions, with separate `cancellationPollReads` / `cancellationContinuations` counts in normal-step samples. Foreground single-Guard invocation samples remain a separate unit. Baseline resolver compatibility removes only B1's later packing metadata before creating historical requests; it preserves real settings/decryption SQL and the original f68e779 production functions.

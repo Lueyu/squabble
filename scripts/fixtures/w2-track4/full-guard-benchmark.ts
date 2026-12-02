@@ -200,7 +200,7 @@ export async function prepareGuardRun(f: FullGuardFixture, version: ProductionVe
   let validationCallbacks = 0;
   const input = { owner: f.owner, row, member, prompt: [{ role: 'system' as const, content: 'Return contribution JSON.' }], context: {},
     evidence: f.evidence, shouldContinue, activity: async () => {}, validate: async () => { validationCallbacks++; } };
-  return { row, task, attempt, journal, model, invocations, validationCallbacks: () => validationCallbacks, modelCalls: () => modelCalls, continuationCalls: () => continuationCalls,
+  return { row, task, attempt, journal, model, invocations, continuation, validationCallbacks: () => validationCallbacks, modelCalls: () => modelCalls, continuationCalls: () => continuationCalls,
     invoke: () => path === 'chat' ? service.execute(input) : service.executeWorkflowTask({ ...input, task, attempt, tasks: [task] }),
     replay: (implementation: ProductionVersion) => path === 'chat' ? createService(implementation).execute(input)
       : createService(implementation).executeWorkflowTask({ ...input, task, attempt, tasks: [task] }),
@@ -226,6 +226,23 @@ export async function traceGuardRun(f: FullGuardFixture, version: ProductionVers
   };
   const realInterval = global.setInterval;
   const realHeartbeat = prepared.journal.heartbeat.bind(prepared.journal);
+  const realRead = prepared.journal.read.bind(prepared.journal);
+  const realActive = prepared.continuation.active.bind(prepared.continuation);
+  const observeCancellation = async <T>(stage: string, operation: () => Promise<T>): Promise<T> => {
+    const context = queryContext.getStore();
+    if (context?.origin !== 'heartbeat' || context.owner) return operation();
+    const done = registerPending();
+    const event: GuardEvent = { step, stage, origin: 'heartbeat', success: false, sqlStart: f.statements.length,
+      sqlEnd: 0, start: performance.now(), end: 0 };
+    try {
+      const result = await queryContext.run({ origin: 'heartbeat', owner: event }, operation);
+      event.success = result !== false;
+      return result;
+    } finally { event.end = performance.now(); event.sqlEnd = f.statements.length; events.push(event); done(); }
+  };
+  // B3's independent cancellation poll runs outside guard(); count its real journal/continuation work too.
+  prepared.journal.read = (...args) => observeCancellation('cancellation-journal', () => realRead(...args));
+  prepared.continuation.active = (...args) => observeCancellation('cancellation-continuation', () => realActive(...args));
   const measuredInterval = (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => realInterval(
     () => queryContext.run({ origin: 'heartbeat' }, () => callback(...args)), delay);
   // Preserve the production 20s timer and callback. Label its work; never disable or shorten it.
@@ -260,7 +277,7 @@ export async function traceGuardRun(f: FullGuardFixture, version: ProductionVers
       assert.ok(first && next);
       const guards = events.filter(event => event.end > first.start && event.start < next.start);
       assert.ok(guards.every(event => event.success), 'Rejected guard/heartbeat cannot be a normal-step sample');
-      const owned = guards.filter(event => event.stage !== 'heartbeat-journal' && event.start >= first.start);
+      const owned = guards.filter(event => event.stage === 'model' && event.start >= first.start);
       assert.ok(owned.length > 0 && owned.every(event => event.stage === 'model'));
       const sqlIndices = new Set<number>();
       for (const event of guards) for (let query = Math.max(first.sqlStart, event.sqlStart); query < Math.min(next.sqlStart, event.sqlEnd); query++) { if (f.sqlOwners[query] === event) sqlIndices.add(query); }
@@ -271,6 +288,8 @@ export async function traceGuardRun(f: FullGuardFixture, version: ProductionVers
       const isolated = owned.filter(event => event.origin === 'loop' && !events.some(other => other !== event && other.start < event.end && other.end > event.start));
       for (const event of isolated) assert.equal(f.sqlOwners.slice(event.sqlStart, event.sqlEnd).filter(owner => owner === event).length, event.sqlEnd - event.sqlStart, 'Driver SQL ownership must cover every isolated guard statement');
       return { index, guardCalls: owned.length, heartbeatJournalCalls: guards.filter(event => event.stage === 'heartbeat-journal').length,
+        cancellationPollReads: guards.filter(event => event.stage === 'cancellation-journal').length,
+        cancellationContinuations: guards.filter(event => event.stage === 'cancellation-continuation').length,
         guardSql: sqlIndices.size, guardMs,
         loopStepSql: next.sqlStart - first.sqlStart, loopStepMs: next.start - first.start,
         guardInvocations: isolated.map(event => ({ sql: event.sqlEnd - event.sqlStart, ms: event.end - event.start })),
@@ -283,7 +302,7 @@ export async function traceGuardRun(f: FullGuardFixture, version: ProductionVers
         .filter((_query, index) => f.sqlOwners[event.sqlStart + index] === event)))],
       frozenDatasetRows: f.dataset.coverage.rowCount };
   } finally { Object.defineProperty(version.Runtime.prototype, 'guard', original); prepared.journal.beginStep = beginStep;
-    prepared.journal.heartbeat = realHeartbeat; Reflect.set(global, 'setInterval', realInterval); }
+    prepared.journal.heartbeat = realHeartbeat; prepared.journal.read = realRead; prepared.continuation.active = realActive; Reflect.set(global, 'setInterval', realInterval); }
 }
 
 /** Real f68e779-produced encrypted requests and hashes are replayed by the b4 Council/runtime paths. */
@@ -414,17 +433,19 @@ export async function runFullGuardBenchmark(rounds = 5, rowCount = 5000) {
             normalModelStepGuards: summarize(normal.map(step => ({ sql: step.guardSql, ms: step.guardMs }))),
             offlineLoopStep: summarize(normal.map(step => ({ sql: step.loopStepSql, ms: step.loopStepMs }))),
             observedGuardCallsPerStep: [...new Set(normal.map(step => step.guardCalls))],
+            observedCancellationPollReadsPerStep: [...new Set(normal.map(step => step.cancellationPollReads))],
+            observedCancellationContinuationsPerStep: [...new Set(normal.map(step => step.cancellationContinuations))],
             roundGuardP95Ms: selected.map(run => summarize(run.normalSteps.map(step => ({ sql: step.guardSql, ms: step.guardMs }))).p95Ms),
           };
         }) }));
       assert.deepEqual(await readGuardDurabilitySettings(f.client), postgresSettings, 'A/B durability settings must remain identical throughout the run');
       return { unitDefinitions: {
         normalGuardInvocation: 'One actual non-overlapping foreground ResearchRuntimeService.guard(scope, model) call, including journal.read, actual shouldContinue callbacks and Council assertScope/verify; overlapping calls remain in per-step unions/allGuards.',
-        normalModelStepGuards: 'Union of actual guard/heartbeat-journal intervals and SQL indices for an intermediate model step; overlapping SQL counted once, no guessed multiplier. Steps 1-4 of each actual six-step controlled loop.',
+        normalModelStepGuards: 'Union of actual guard/heartbeat-journal and independent cancellation journal/continuation intervals and SQL indices for an intermediate model step; overlapping SQL counted once, no guessed multiplier. Steps 1-4 of each actual six-step controlled loop.',
         offlineLoopStep: 'From the first guard entry of a model step to the next step first guard entry; includes journal dispatch/receipts/budget and the synchronous fake provider result, excludes setup and final acceptance.',
       }, baseline: { commit: versions.before.commit, modules: versions.before.modules },
       after: { commit: versions.after.commit, modules: versions.after.modules },
-      baselineLoader: { onlyRewrite: versions.loader.onlyRewrite, continuation: versions.loader.continuation, compiler: 'esbuild TypeScript-to-CJS, experimentalDecorators=true; source functions unchanged', cleanup: 'Both temporary source modules are removed in finally.' },
+      baselineLoader: { historicalResolverCompatibility: 'Remove only the post-f68e779 prefixPackingVersion metadata from the shared resolver output for historical runs; settings/decryption and SQL execute unchanged.', onlyRewrite: versions.loader.onlyRewrite, continuation: versions.loader.continuation, compiler: 'esbuild TypeScript-to-CJS, experimentalDecorators=true; source functions unchanged', cleanup: 'Both temporary source modules are removed in finally.' },
       harness: ['scripts/fixtures/w2-track4/full-guard-benchmark.ts', 'scripts/fixtures/w2-track4/driver-sql-ownership.ts']
         .map(path => ({ path, sha256: sha256(readFileSync(path, 'utf8')) })),
       environment: { postgresSettings, durabilityScope: 'Both A/B versions use the same connection and unchanged effective settings. Real SQL and complete transactions are retained. This benchmark does not test power-loss durability.', postgresVersion: String((await f.client`SHOW server_version`)[0].server_version), nodeVersion: process.version,
@@ -432,7 +453,7 @@ export async function runFullGuardBenchmark(rounds = 5, rowCount = 5000) {
         configuration: 'Same owner, model connection, capability and immutable dataset; independent fresh sessions/runs; no team or roster binding.' },
       methodology: { rounds, order: 'Alternating A/B then B/A each round; one warmup loop per path/version excluded.',
         quantile: 'Linear interpolation at (n-1)*p, matching percentile_cont; SQL counted with postgres-js debug, including BEGIN/COMMIT.',
-        overlap: 'AsyncLocalStorage labels query enqueue, with transaction tokens and connection IDs preserving ownership through postgres-js pool/socket callbacks; interval and SQL-index unions avoid double-counting and exclude concurrent non-Guard work; the original 20s heartbeat remains enabled and is labeled via AsyncLocalStorage.',
+        overlap: 'AsyncLocalStorage labels query enqueue, with transaction tokens and connection IDs preserving ownership through postgres-js pool/socket callbacks; interval and SQL-index unions avoid double-counting and exclude concurrent non-Guard work; the original 20s heartbeat and independent cancellation timer remain enabled; actual background journal reads and continuation checks are measured separately and included in per-step unions.',
         firstAndFinalGuards: 'Retained in allGuards, excluded from warmed intermediate summaries; full checks still execute.',
         fixtureContinuation: 'Production CouncilWorkflowExecutor.active(row), whose non-team revision/status branch is unchanged from f68e779; invoked whenever production calls shouldContinue.',
         paidCalls: 0, externalNetworkCalls: 0, note: 'Local timing is noisy; no production TTFT or deployment claim.' }, warmup, summary, runs };
