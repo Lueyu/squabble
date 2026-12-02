@@ -1,3 +1,4 @@
+import { registeredPrompt } from './prompt-registry';
 /**
  * LlmService — per-user OpenAI-compatible chat-completions client.
  *
@@ -32,6 +33,7 @@ import { captureTelemetry, TelemetryCaptureService } from '../telemetry/telemetr
 import type { TelemetrySpanRecord } from '../../../shared/telemetry.interface';
 
 export interface LlmCallOptions {
+  promptVersion?: string;
   /** The actual completed dispatch, after a valid non-truncated response. Never selected configuration alone. */
   onExecuted?: (execution: { provider: string; model: string; identityVerified: boolean }) => void;
   route?: ModelRoute;
@@ -89,7 +91,7 @@ export interface ChatMessage {
 /** Shared with request packing so the injected instruction is included in the same budget estimate. */
 export function jsonChatMessages(messages: readonly ChatMessage[]): ChatMessage[] {
   return [...messages.filter(message => message.role === 'system'), {
-    role: 'system', content: '你必须严格按照用户要求的 JSON 格式输出，不要添加任何解释、说明或 markdown 格式。只输出合法的 JSON 字符串。',
+    role: 'system', content: registeredPrompt('llm.json-protocol').template,
   }, ...messages.filter(message => message.role !== 'system')];
 }
 
@@ -247,7 +249,8 @@ export class LlmService {
     const callStartedAt = new Date().toISOString();
     const correlation = options.telemetryContext;
     const runId = correlation ? `research:${correlation.sessionId}:${correlation.revision}:${correlation.cycleId}` : `model:${callId}`;
-    const callSpan: TelemetrySpanRecord = { id: callId, parentId: correlation?.parentId ?? null, runId, sourceId: taskId,
+    const provenance = { promptVersion: options.promptVersion ?? null };
+    const callSpan: TelemetrySpanRecord = { ...provenance, id: callId, parentId: correlation?.parentId ?? null, runId, sourceId: taskId,
       sessionId: correlation?.sessionId ?? null, revision: correlation?.revision ?? null,
       kind: 'task', name: 'model-call', title: 'Model call', scene: 'analysis', status: 'running',
       agentId: correlation?.memberId ?? null, agentName: null, provider: new URL(baseUrl).origin, model: null, executionMode: 'api',
@@ -438,7 +441,8 @@ export class LlmService {
     userId: string,
     options?: LlmCallOptions,
   ): Promise<{ data: unknown; tokens: number; tokensKnown?: boolean }> {
-    const result = await this.chat(jsonChatMessages(messages), tier, userId, options);
+    const result = await this.chat(jsonChatMessages(messages), tier, userId, { ...options,
+      promptVersion: options.promptVersion ?? registeredPrompt('llm.json-protocol').promptVersion });
     await options?.onResponseReceived?.(result);
 
     let cleaned = result.content.trim();

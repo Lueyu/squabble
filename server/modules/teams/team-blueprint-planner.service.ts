@@ -1,3 +1,4 @@
+import { registeredPrompt } from '../research-core/prompt-registry';
 import { Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -81,6 +82,7 @@ export class TeamBlueprintPlannerService {
       const initialResp = await this.llm.chatSlowJSON(initialMessages, owner, {
         ...(connectionId ? { connectionId } : {}),
         taskId,
+        promptVersion: registeredPrompt('teams.blueprint-planner').promptVersion,
         purpose: 'team-blueprint-planner',
         maxOutputTokens: 1600,
         retryPolicy: 'none',
@@ -106,6 +108,7 @@ export class TeamBlueprintPlannerService {
       const repairedResp = await this.llm.chatSlowJSON(repairMessages, owner, {
         ...(connectionId ? { connectionId } : {}),
         taskId,
+        promptVersion: registeredPrompt('teams.blueprint-repair').promptVersion,
         purpose: 'team-blueprint-planner-repair',
         maxOutputTokens: 1600,
         retryPolicy: 'none',

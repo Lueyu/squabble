@@ -1,3 +1,4 @@
+import { registeredPrompt } from '../research-core/prompt-registry';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { ModelMessage } from 'ai';
 import type { AgentToolDescriptor, AgentToolErrorResult, AgentToolScope } from '../../../shared/agent-tooling.interface';
@@ -37,8 +38,7 @@ export interface RuntimeExecuteInput {
 }
 export interface RuntimeExecuteResult { status: string; text?: string; code?: string }
 
-const FINAL_CONVERGENCE_PROMPT =
-  'Final step reached: do not invoke any more tools. Immediately return the required final structured response grounded only in verified evidence gathered so far, and explicitly list any unresolved or unverified items in gaps.';
+const FINAL_CONVERGENCE_PROMPT = registeredPrompt('runtime.final-convergence').template;
 
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 function validateArguments(descriptor: AgentToolDescriptor, args: Record<string, unknown>): string | null {
@@ -66,7 +66,8 @@ export class ResearchRuntimeService {
   initialRequest(request: ModelStepRequest, frozenInput: unknown): ModelStepRequest {
     assertFrozenInputSnapshot(frozenInput);
     const complete = clone(request);
-    complete.messages = [{ role: 'system', content: `Frozen owner input (complete holdings and cash):\n${JSON.stringify(frozenInput.payload)}` }, ...complete.messages];
+    complete.promptVersion ??= registeredPrompt('runtime.frozen-input').promptVersion;
+    complete.messages = [{ role: 'system', content: registeredPrompt('runtime.frozen-input').template.replace('${payload}', () => JSON.stringify(frozenInput.payload)) }, ...complete.messages];
     return complete;
   }
 
@@ -200,9 +201,22 @@ export class ResearchRuntimeService {
           && (priorIds.size > 0 || repairsUsed > 0) && run.policy.purpose !== 'capability_probe';
         if (forceFinal) {
           stepRequest.toolChoice = 'none';
+          stepRequest.promptVersions = [...new Set([...(stepRequest.promptVersions ?? []), ...(stepRequest.promptVersion ? [stepRequest.promptVersion] : [])])];
+          stepRequest.promptVersion = registeredPrompt('runtime.final-convergence').promptVersion;
           stepRequest.messages = [...stepRequest.messages, { role: 'user', content: FINAL_CONVERGENCE_PROMPT }];
         }
         const existing = (await this.journal.read(input.owner, input.runId)).steps[index];
+        if (existing && !input.modelRequest.promptVersion && existing.requestHash !== canonicalHash(stepRequest)) {
+          // Legacy receipts were hashed before prompt stamps existed. Only exact content can replay;
+          // an explicitly versioned request can never downgrade to this compatibility path.
+          const legacyRequest = clone(stepRequest);
+          delete legacyRequest.promptVersion;
+          delete legacyRequest.promptVersions;
+          if (existing.requestHash === canonicalHash(legacyRequest)) {
+            delete stepRequest.promptVersion;
+            delete stepRequest.promptVersions;
+          }
+        }
         if (existing && (existing.model !== request.model || existing.requestHash !== canonicalHash(stepRequest))) {
           throw new Error('RUNTIME_REQUEST_CONFLICT');
         }

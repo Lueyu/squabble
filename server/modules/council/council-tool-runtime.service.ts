@@ -1,3 +1,5 @@
+import { registeredPrompt, registeredWorkflowPrompt } from '../research-core/prompt-registry';
+import { CouncilRuntimeGuard, readCouncilGuardSnapshot, selectCouncilGuardDependencies, councilGuardIds, storedGuardSelection, storedGuardSnapshot } from './council-runtime-guard';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { ModelMessage } from 'ai';
@@ -39,6 +41,17 @@ import { assertTeamExecutionFence, assertTeamExecutionInTransaction, lockTeamOwn
 import { teamVisibleEvidence } from '../../database/team-member-sources';
 import { teamCommissions } from '../../database/teams.schema';
 import type { ResearchTask, ResearchTaskAttempt } from '../../../shared/research-workflow.interface';
+
+
+/** Shared full-depth guard used at freeze/acceptance and by the offline PG benchmark. */
+export async function verifyFrozenCouncilDatasets(db: PostgresJsDatabase, owner: string, frozen: RuntimeFrozenInputSnapshot): Promise<void> {
+  for (const ref of frozen.datasets) {
+    const saved = await db.transaction(tx => readDataset(tx, owner, ref.datasetVersionId));
+    if (saved.metadata.contentHash !== ref.contentHash || datasetContentHash(saved.metadata, saved.rows) !== ref.contentHash) {
+      throw new Error('RUNTIME_DATASET_CHANGED');
+    }
+  }
+}
 
 type Session = typeof councilSessions.$inferSelect & { memberAttempt?: MemberAttempt };
 export class ResearchRuntimeSuspended extends Error {
@@ -282,6 +295,33 @@ export class CouncilToolRuntimeService {
         timeoutMs: 120_000, catalog,
         messages: [...input.prompt.filter(message => message.role === 'system'), { role: 'user',
           content: 'Use the complete immutable research context in the protected frozen-input message. Return only the requested final contribution JSON after any required tool calls.' }] };
+      request.promptVersion = registeredPrompt('council.discussion').promptVersion;
+      const sourceVersionKeys = `{${sourceVersions.map(item => item.sourceVersionId).join(',')}}`;
+      const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
+        WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
+      const authoritySelection = await selectCouncilGuardDependencies(this.db, owner, {
+        sessionId: row.id, defaultModelSettings: !request.connectionId, model: request.model, configHash: request.connectionConfigHash ?? '',
+        ids: councilGuardIds({
+          sessionId: row.id, connectionId: request.connectionId,
+          member: { agentId: member.rosterAgentId, versionId: member.rosterAgentVersionId },
+          attemptId: toolScope.attemptId, sourceVersions, datasets: datasetIds,
+          references: row.resolvedReferences,
+          evidence: input.evidence.map(item => ({ libraryReferences: item.libraryReferences,
+            sourceReferences: item.sourceReferences, memorySources: item.agentMemory?.sourceRefs })),
+          catalog: request.catalog.descriptors.map(item => ({ connectionId: item.connectionId, versionId: item.catalogVersionId })),
+          team: row.checkpoint?.teamContext ? {
+            teamId: row.checkpoint.teamContext.teamId, commissionId: row.checkpoint.teamContext.commissionId,
+            bindingId: row.checkpoint.teamContext.bindingId,
+            members: row.checkpoint.teamContext.members.map(item => ({
+              agentId: item.rosterAgentId, versionId: item.rosterAgentVersionId,
+              connectionId: item.executor.executionMode === 'local' ? undefined : item.executor.connectionId, grantIds: item.sourceGrantIds,
+            })),
+            inputRefs: row.checkpoint.teamContext.inputSnapshot.inputRefs,
+            workInputs: row.checkpoint.teamContext.plan.work.flatMap(item => item.inputRefs),
+          } : undefined,
+        }),
+      });
+      const authoritySnapshot = await readCouncilGuardSnapshot(this.db, owner, authoritySelection);
       const frozenInput = freezeCouncilInput(input.evidence, input.context);
       for (const ref of sourceVersions) {
         const datasets = await this.db.select().from(researchDatasetVersions).where(and(
@@ -296,10 +336,14 @@ export class CouncilToolRuntimeService {
         }
       }
       frozenInput.payloadHash = canonicalHash(frozenInput.payload);
+      if (frozenInput.datasetVersionIds.some(id => !authoritySelection.ids.includes(id))) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      if (canonicalHash(authoritySnapshot) !== canonicalHash(await readCouncilGuardSnapshot(this.db, owner, authoritySelection))) {
+        throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      }
       const run = await this.journal.create({ identity, driver: 'controlled', frozenInput, initialRequest: request,
         policy: { loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false, sdkToolApproval: false,
           providerExecutedWrites: false, fallback: null, maxSteps: 6, maxTools: 24, memberAttemptId: row.memberAttempt?.id ?? null,
-          sourceVersions, dataClasses, publicBrowserStartUrls: frozenPublicBrowserStartUrls(input.evidence) } });
+          authoritySnapshot, authoritySelection, sourceVersions, dataClasses, publicBrowserStartUrls: frozenPublicBrowserStartUrls(input.evidence) } });
       retained = await this.journal.read(owner, run.id);
     }
     const run = retained, frozen = run.frozenInput as RuntimeFrozenInputSnapshot;
@@ -332,7 +376,7 @@ export class CouncilToolRuntimeService {
         .where(and(eq(councilSessions.owner, owner), eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
       return current?.revision === row.revision && current.status === 'running';
     };
-    const verify = async (descriptor?: AgentToolDescriptor, settlement = false): Promise<void> => {
+    const deepVerify = async (descriptor?: AgentToolDescriptor, settlement = false): Promise<void> => {
       await this.db.transaction(async tx => {
         const [current] = await tx.select().from(councilSessions).where(and(eq(councilSessions.owner, owner), eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
         if (!current) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
@@ -349,12 +393,22 @@ export class CouncilToolRuntimeService {
       if (descriptor?.connectionId && !authority.allowedDataClasses.every(kind => descriptor.dataClasses.includes(kind))) {
         throw new Error('TOOL_DATA_EGRESS_NOT_AUTHORIZED');
       }
-      for (const ref of frozen.datasets) {
-        const saved = await this.db.transaction(tx => readDataset(tx, owner, ref.datasetVersionId));
-        if (saved.metadata.contentHash !== ref.contentHash || datasetContentHash(saved.metadata, saved.rows) !== ref.contentHash) {
-          throw new Error('RUNTIME_DATASET_CHANGED');
-        }
+      await verifyFrozenCouncilDatasets(this.db, owner, frozen);
+    };
+    const guardSelection = storedGuardSelection(run.policy.authoritySelection);
+    const revisionGuard = new CouncilRuntimeGuard(
+      () => { if (!guardSelection) throw new Error('RUNTIME_AUTHORITY_SNAPSHOT_REQUIRED');
+        return readCouncilGuardSnapshot(this.db, owner, guardSelection); },
+      (id, settlement) => deepVerify(id ? request.catalog.descriptors.find(item => item.id === id) : undefined, settlement),
+      Math.min(toolScope.expiresAt, row.checkpoint?.teamContext ? Date.parse(row.checkpoint.teamContext.deadlineAt) : Infinity),
+      guardSelection ? storedGuardSnapshot(run.policy.authoritySnapshot) : undefined,
+    );
+    const verify = async (descriptor?: AgentToolDescriptor, settlement = false) => {
+      if (!settlement && !await input.shouldContinue()) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      if (descriptor && !request.catalog.descriptors.some(item => item.id === descriptor.id && canonicalHash(item) === canonicalHash(descriptor))) {
+        throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
       }
+      return revisionGuard.verify(descriptor?.id, settlement);
     };
     const ports: RuntimeLoopPorts = { dispatch: {
       reserve: async (tx, request) => {
@@ -366,7 +420,7 @@ export class CouncilToolRuntimeService {
       },
       settle: (who, id, usage, failed) => this.dispatch.settle(who, id, usage, failed),
     },
-      shouldContinue: sessionCurrent, assertScope: async (_scope, stage, descriptor) => verify(descriptor, stage === 'accept'),
+      shouldContinue: input.shouldContinue, assertScope: async (_scope, stage, descriptor) => verify(descriptor, stage === 'accept'),
       tools: {
         invoke: async (descriptor, args, _scope, invocationId, signal) => {
           await verify(descriptor);
@@ -617,6 +671,34 @@ export class CouncilToolRuntimeService {
           },
         ],
       };
+      request.promptVersion = registeredWorkflowPrompt(task.key).promptVersion;
+      const sourceVersionKeys = `{${sourceVersions.map(item => item.sourceVersionId).join(',')}}`;
+      const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
+        WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
+      const authoritySelection = await selectCouncilGuardDependencies(this.db, owner, {
+        sessionId: row.id, defaultModelSettings: !request.connectionId, model: request.model, configHash: request.connectionConfigHash ?? '',
+        ids: councilGuardIds({
+          sessionId: row.id, connectionId: request.connectionId,
+          member: { agentId: member.rosterAgentId, versionId: member.rosterAgentVersionId },
+          attemptId: toolScope.attemptId, sourceVersions, datasets: datasetIds,
+          references: row.resolvedReferences,
+          evidence: input.evidence.map(item => ({ libraryReferences: item.libraryReferences,
+            sourceReferences: item.sourceReferences, memorySources: item.agentMemory?.sourceRefs })),
+          catalog: request.catalog.descriptors.map(item => ({ connectionId: item.connectionId, versionId: item.catalogVersionId })),
+          team: row.checkpoint?.teamContext ? {
+            teamId: row.checkpoint.teamContext.teamId, commissionId: row.checkpoint.teamContext.commissionId,
+            bindingId: row.checkpoint.teamContext.bindingId,
+            members: row.checkpoint.teamContext.members.map(item => ({
+              agentId: item.rosterAgentId, versionId: item.rosterAgentVersionId,
+              connectionId: item.executor.executionMode === 'local' ? undefined : item.executor.connectionId, grantIds: item.sourceGrantIds,
+            })),
+            inputRefs: row.checkpoint.teamContext.inputSnapshot.inputRefs,
+            workInputs: row.checkpoint.teamContext.plan.work.flatMap(item => item.inputRefs),
+          } : undefined,
+          workflowTaskId: task.id, workflowAttemptId: attempt.id,
+        }),
+      });
+      const authoritySnapshot = await readCouncilGuardSnapshot(this.db, owner, authoritySelection);
       const frozenInput = freezeCouncilInput(input.evidence, input.context);
       for (const ref of sourceVersions) {
         const datasets = await this.db.select().from(researchDatasetVersions).where(and(
@@ -631,13 +713,17 @@ export class CouncilToolRuntimeService {
         }
       }
       frozenInput.payloadHash = canonicalHash(frozenInput.payload);
+      if (frozenInput.datasetVersionIds.some(id => !authoritySelection.ids.includes(id))) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      if (canonicalHash(authoritySnapshot) !== canonicalHash(await readCouncilGuardSnapshot(this.db, owner, authoritySelection))) {
+        throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      }
       const run = await this.journal.create({
         identity, driver: 'controlled', frozenInput, initialRequest: request,
         policy: {
           loopOwner: 'runtime', maxModelRequestsPerStep: 1, sdkRetries: 0, sdkToolExecution: false, sdkToolApproval: false,
           providerExecutedWrites: false, fallback: null, maxSteps: 6, maxTools: 24,
           workflowTaskId: task.id, workflowAttemptId: attempt.id, workKey: task.workKey ?? task.key,
-          sourceVersions, dataClasses, publicBrowserStartUrls: frozenPublicBrowserStartUrls(input.evidence),
+          authoritySnapshot, authoritySelection, sourceVersions, dataClasses, publicBrowserStartUrls: frozenPublicBrowserStartUrls(input.evidence),
         },
       });
       retained = await this.journal.read(owner, run.id);
@@ -680,7 +766,7 @@ export class CouncilToolRuntimeService {
       }
       return true;
     };
-    const verify = async (descriptor?: AgentToolDescriptor, settlement = false): Promise<void> => {
+    const deepVerify = async (descriptor?: AgentToolDescriptor, settlement = false): Promise<void> => {
       await this.db.transaction(async tx => {
         const [current] = await tx.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),
           eq(councilSessions.id, row.id), isNull(councilSessions.deletedAt)));
@@ -704,12 +790,22 @@ export class CouncilToolRuntimeService {
       if (descriptor?.connectionId && !authority.allowedDataClasses.every(kind => descriptor.dataClasses.includes(kind))) {
         throw new Error('TOOL_DATA_EGRESS_NOT_AUTHORIZED');
       }
-      for (const ref of frozen.datasets) {
-        const saved = await this.db.transaction(tx => readDataset(tx, owner, ref.datasetVersionId));
-        if (saved.metadata.contentHash !== ref.contentHash || datasetContentHash(saved.metadata, saved.rows) !== ref.contentHash) {
-          throw new Error('RUNTIME_DATASET_CHANGED');
-        }
+      await verifyFrozenCouncilDatasets(this.db, owner, frozen);
+    };
+    const guardSelection = storedGuardSelection(run.policy.authoritySelection);
+    const revisionGuard = new CouncilRuntimeGuard(
+      () => { if (!guardSelection) throw new Error('RUNTIME_AUTHORITY_SNAPSHOT_REQUIRED');
+        return readCouncilGuardSnapshot(this.db, owner, guardSelection); },
+      (id, settlement) => deepVerify(id ? request.catalog.descriptors.find(item => item.id === id) : undefined, settlement),
+      Math.min(toolScope.expiresAt, row.checkpoint?.teamContext ? Date.parse(row.checkpoint.teamContext.deadlineAt) : Infinity),
+      guardSelection ? storedGuardSnapshot(run.policy.authoritySnapshot) : undefined,
+    );
+    const verify = async (descriptor?: AgentToolDescriptor, settlement = false) => {
+      if (!settlement && !await input.shouldContinue()) throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
+      if (descriptor && !request.catalog.descriptors.some(item => item.id === descriptor.id && canonicalHash(item) === canonicalHash(descriptor))) {
+        throw new Error('RUNTIME_SOURCE_OR_SCOPE_CHANGED');
       }
+      return revisionGuard.verify(descriptor?.id, settlement);
     };
     const ports: RuntimeLoopPorts = {
       dispatch: {
@@ -748,7 +844,7 @@ export class CouncilToolRuntimeService {
         },
         settle: (who, id, usage, failed) => this.dispatch.settle(who, id, usage, failed),
       },
-      shouldContinue: () => sessionCurrent(false),
+      shouldContinue: input.shouldContinue,
       assertScope: async (_scope, stage, descriptor) => verify(descriptor, stage === 'accept'),
       tools: {
         invoke: async (descriptor, args, _scope, invocationId, signal) => {

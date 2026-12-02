@@ -1,3 +1,4 @@
+import { registeredPrompt } from '../research-core/prompt-registry';
 /**
  * Pure guardrails, deterministic fallback, and prompt packers for bounded dynamic
  * blueprint planning. No database, HTTP, or Nest runtime dependencies live here.
@@ -253,19 +254,8 @@ export function buildBlueprintPlannerMessages(
   return [
     {
       role: 'system',
-      content: [
-        'You are Squabble’s bounded research-division DAG planner.',
-        'Propose a JSON TeamWorkBlueprint (`{ "schemaVersion": 1, "works": [...], "summary": { ... } }`) tailored to the research objective and available seats.',
-        'Hard compiler invariants (violations are rejected):',
-        `1. Lead seat (${config.defaults.leadRoleId ?? 'none'}) ONLY owns the implicit "${SUMMARY_WORK_ID}" node and MUST NOT appear as any work.roleId.`,
-        '2. At most 5 research items in `works`, at most 1 research item per non-lead seat, and at most 6 distinct participating seats total (including reviewers and lead).',
-        '3. Every `workId` must match `/^[a-z][a-z0-9_-]{0,63}$/` and must NOT be `"summary"`.',
-        '4. `dependencyWorkIds` must reference other `workId`s in `works` and form a strict DAG (no cycles or self-dependencies).',
-        '5. `taskKind` must be one of: `financials`, `business`, `valuation`, `challenge`, `specialist`.',
-        '6. If `reviewMode` is `"self_check"`, `reviewerRoleId` MUST equal `roleId` (or lead roleId for `summary`).',
-        '7. If `reviewMode` is `"independent"`, `reviewerRoleId` MUST differ from executor, an explicit `reviews` relation `fromRoleId=reviewerRoleId -> toRoleId=executor` MUST exist in `relations`, and their `friendGroupKey` values MUST NOT match when non-null.',
-        '8. Prefer assigning enabled seats whose responsibilities fit the objective; omit irrelevant seats rather than inventing busywork.',
-      ].join('\n'),
+      content: registeredPrompt('teams.blueprint-planner').template
+        .replace('{leadRoleId}', config.defaults.leadRoleId ?? 'none').replace('{summaryWorkId}', SUMMARY_WORK_ID),
     },
     {
       role: 'user',
@@ -300,7 +290,7 @@ export function buildBlueprintRepairMessages(
     {
       role: 'user',
       content: JSON.stringify({
-        instruction: 'Your previous TeamWorkBlueprint violated static compiler invariants. Repair every diagnostic below and return ONLY the corrected TeamWorkBlueprint JSON.',
+        instruction: registeredPrompt('teams.blueprint-repair').template,
         diagnostics: diagnostics.slice(0, 10).map(item => ({
           code: item.code,
           field: item.field,

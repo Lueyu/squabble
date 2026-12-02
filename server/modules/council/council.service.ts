@@ -1600,11 +1600,16 @@ export class CouncilService implements OnModuleInit {
       && !(item.metadata?.cycleId === row.checkpoint?.cycleId && item.metadata?.phase === 'summary'));
     const systemPrompt = discussionPrompt(turn, row.language, !!row.candidate) + this.simplePrompt(row, turn)
       + this.skillPrompt(row) + await this.dailySummaryContext(userId,row,turn);
-    const data = packDiscussionContext({ ticker: row.ticker, candidate: row.candidate, turn,
+    const latestUserId = messages.filter(item => item.role === 'user').at(-1)?.id;
+    const data = packDiscussionContext({ inputTokenLimit: await this.llm.getInputLimit?.(userId), ticker: row.ticker, candidate: row.candidate, turn,
       ...(hasThreadContext(row) ? { thread: threadPromptContext(row) } : {}),
       config: row.profileSnapshot, member, evidence: row.checkpoint?.simple?.stage === 'independent'
         ? row.checkpoint.simple.commonEvidence ?? row.evidenceSnapshot : row.evidenceSnapshot, systemPrompt,
       userMessages: messages.filter((item) => item.role === 'user').map((item) => item.content),
+      userMessageIds: messages.filter((item) => item.role === 'user').map((item) => item.id),
+      historyMessages: messages.filter(item => item.role === 'user' || discussion.some(prior => prior.id === item.id))
+        .map(item => ({ id: item.id, role: item.role, content: item.content, evidenceIds: item.metadata?.evidenceIds,
+          ...(item.id === latestUserId ? { contentLocation: 'steering' as const } : {}) })),
       currentDiscussion: discussion.filter((item) => item.metadata?.cycleId === row.checkpoint?.cycleId),
       previousDiscussion: discussion.filter((item) => item.metadata?.cycleId !== row.checkpoint?.cycleId),
     });
@@ -1669,7 +1674,7 @@ export class CouncilService implements OnModuleInit {
       const contribution = parseContribution(result.data ?? JSON.parse(result.text), new Set(data.evidence.map(item => item.id)), turn, row.candidate);
       await this.a2aAgents.acceptResult(userId, result.taskId, { structuredOutput: true, shouldContinue: externalContinue });
       return { member, contribution, taskId: result.taskId, externalUsageUnknown: true, tokens: 0, sources: recalled,
-        replyToMessageId: data.conversation.at(-1)?.id ?? messages.filter(item => item.role === 'user').at(-1)?.id ?? null,
+        replyToMessageId: discussion.at(-1)?.id ?? messages.filter(item => item.role === 'user').at(-1)?.id ?? null,
         actualExecutor: { memberId: member.id, connection: member.connectionId, provider: 'a2a', model: 'unreported', identity: `a2a:${member.connectionId}`, identityVerified: false, modelVerified: false } };
     }
     const taskId = `model:${row.checkpoint!.cycleId}:${row.checkpoint!.nextTurn}:${row.revision}`;
@@ -1690,7 +1695,7 @@ export class CouncilService implements OnModuleInit {
       if (!contribution) throw new Error('RUNTIME_CONTRIBUTION_NOT_VALIDATED');
       return { member, taskId: controlled.runId, contribution, sources: [...recalled, ...controlled.sources], tokens: controlled.tokens,
         externalUsageUnknown: controlled.usageUnknown,
-        replyToMessageId: data.conversation.at(-1)?.id ?? messages.filter(item => item.role === 'user').at(-1)?.id ?? null };
+        replyToMessageId: discussion.at(-1)?.id ?? messages.filter(item => item.role === 'user').at(-1)?.id ?? null };
     }
     const started = Date.now();
     const activity = (status: ResearchEvent['status'], summary: string) => this.recordActivity(userId, row, {
@@ -1709,7 +1714,7 @@ export class CouncilService implements OnModuleInit {
       const contribution = parseContribution(result.data, new Set(data.evidence.map((item) => item.id)), turn, row.candidate);
       await activity('succeeded', row.language === 'en' ? 'Research response received' : '已收到研究回复');
       return { member, actualExecutor, taskId, contribution, sources: recalled, tokens: Number.isFinite(result.tokens) ? Math.max(0, Math.trunc(result.tokens)) : 0,
-        replyToMessageId: data.conversation.at(-1)?.id ?? messages.filter((item) => item.role === 'user').at(-1)?.id ?? null };
+        replyToMessageId: discussion.at(-1)?.id ?? messages.filter((item) => item.role === 'user').at(-1)?.id ?? null };
     } catch (error) {
       await activity('failed', safeAnalysisError(error, row.language));
       throw error;

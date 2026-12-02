@@ -4,6 +4,8 @@ import type { RuntimeToolCall } from '../../../shared/research-runtime.interface
 
 /** Complete, credential-free request persisted and hashed before any transport. */
 export interface ModelStepRequest {
+  promptVersion?: string;
+  promptVersions?: string[];
   owner: string;
   connectionId: string;
   connectionRevision: number;
