@@ -9,7 +9,7 @@ import { llmBudgetSettings, llmBudgetUsage } from '../../database/llm-budget.sch
 import type { LlmBudgetSettings, LlmBudgetUsage } from '@shared/council.interface';
 import {
   BudgetExceededException, DEFAULT_LLM_BUDGET, estimateInputTokens,
-  normalizeBudgetSettings, settleTokenUsage, modelInputBudget, resolveModelPricing, usageCostUsd,
+  normalizeBudgetSettings, settleTokenUsage, modelInputBudget, modelOutputReservation, resolveModelPricing, usageCostUsd,
   type BudgetMessage, type BudgetReason, type SettledTokenUsage, type TokenReservation,
 } from './llm-budget.rules';
 
@@ -126,16 +126,14 @@ export class LlmBudgetService {
       }
       const [row] = await tx.select().from(llmBudgetSettings).where(eq(llmBudgetSettings.owner, userId));
       const settings = this.settingsFromRow(row);
-      if (inputTokens > modelInputBudget(model, settings, input.maxOutputTokens)) throw new BudgetExceededException('input_tokens', taskId);
       // A durable request hash describes the actual wire cap. A changed budget
       // cannot silently clamp the reservation while leaving a larger SDK cap.
       if (input.dispatchKey && settings.enabled && input.maxOutputTokens !== undefined
         && input.maxOutputTokens > settings.maxOutputTokens) throw new BadRequestException('RUNTIME_OUTPUT_LIMIT_CHANGED');
       // Keep a finite usage estimate for providers that omit accounting. It is not sent as a cap when limits are off.
-      const maxOutputTokens = settings.enabled
-        ? Math.min(input.maxOutputTokens ?? settings.maxOutputTokens, settings.maxOutputTokens)
-        : input.maxOutputTokens ?? 4096;
+      const maxOutputTokens = modelOutputReservation(model, settings, input.maxOutputTokens);
       if (maxOutputTokens > resolveModelCapabilities(model).maxOutputTokens) throw new BadRequestException('MODEL_OUTPUT_LIMIT');
+      if (inputTokens > modelInputBudget(model, settings, maxOutputTokens)) throw new BudgetExceededException('input_tokens', taskId);
       const reservedTokens = inputTokens + maxOutputTokens;
       const rates = resolveModelPricing(model, settings, input.providerBaseUrl ?? '');
       const used = await this.totals(tx, userId, taskId);

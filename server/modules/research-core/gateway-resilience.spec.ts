@@ -85,3 +85,46 @@ test('HTTP cancellation ignores ordinary body completion, observes response disc
   assert.equal(request.listenerCount('aborted'), 0);
   assert.equal(request.res.listenerCount('close'), 0);
 });
+
+test('Retry-After above Node timer range never wakes early and remains abortable', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const maximum = 2_147_483_647;
+  let completed = false;
+  const wait = sleepWithAbort(maximum + 100, undefined, Date.now).then(() => { completed = true; });
+  assert.equal(timers.mock.calls[0].arguments[1], maximum, 'never hand Node an overflowing timeout');
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.equal(completed, false);
+  t.mock.timers.tick(maximum - 1);
+  await Promise.resolve();
+  assert.equal(completed, false);
+  assert.equal(timers.mock.calls[1].arguments[1], 100, 'retain the remaining delay after the first chunk');
+  t.mock.timers.tick(99);
+  await Promise.resolve();
+  assert.equal(completed, false);
+  t.mock.timers.tick(1);
+  await wait;
+  assert.equal(completed, true);
+  const controller = new AbortController();
+  const cancelled = sleepWithAbort(maximum + 100, controller.signal, Date.now);
+  controller.abort(new Error('cancel long Retry-After'));
+  await assert.rejects(cancelled, /cancel long Retry-After/);
+});
+
+test('full concurrency with available tokens waits 50ms instead of polling at 1ms', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const gateway = new GatewayResilience({ ...limits, burst: 20 }, Date.now);
+  const first = await gateway.acquire('busy');
+  let entered = false;
+  const second = gateway.acquire('busy').then(lease => { entered = true; return lease; });
+  assert.equal(timers.mock.calls[0].arguments[1], 50);
+  first.finish('success');
+  t.mock.timers.tick(49);
+  for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+  assert.equal(entered, false);
+  t.mock.timers.tick(1);
+  (await second).finish('success');
+  assert.equal(entered, true);
+});

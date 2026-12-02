@@ -5,11 +5,12 @@ import type { JSONSchema7, ToolSet } from 'ai';
 import axios from 'axios';
 import { Readable } from 'node:stream';
 import { streamText } from 'ai';
-import { VisibleTextTiming, readGatewayErrorBody, gatewayBodyHasInferenceEvidence } from './model-stream';
+import { VisibleTextTiming, readGatewayErrorBody } from './model-stream';
 import type { ModelStreamObserver } from './model-step.interface';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { jsonActionMessages } from './model-step.messages';
 import { settleTokenUsage } from '../llm-budget/llm-budget.rules';
+import { isUnbilledGatewayRejection } from './gateway-response';
 import { GatewayCircuitOpen, GatewayResilience, modelGateway, parseRetryAfterMs, retryDelayMs, sleepWithAbort } from './gateway-resilience';
 import { normalizePublicLlmBaseUrl, publicHttpsAgent } from '../settings/settings-security';
 import { validateAgentToolDescriptor } from '../../common/agent-contract';
@@ -104,14 +105,18 @@ export class AiSdkModelAdapter {
           if (stream) stream.hold(lease); else lease.finish('success');
           return response;
         }
-        let evidence: boolean;
-        try { evidence = gatewayBodyHasInferenceEvidence(await readGatewayErrorBody(response.body, effectiveSignal)); }
-        catch (cause) {
-          lease.finish('failure');
-          throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', cause });
+        let body: unknown;
+        try {
+          const text = await readGatewayErrorBody(response.body, effectiveSignal);
+          try { body = JSON.parse(text); } catch { body = text; }
+        } catch (cause) {
+          lease.finish(response.status >= 500 ? 'failure' : 'neutral');
+          throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', httpStatus: response.status, cause });
         }
-        lease.finish([429, 502, 503, 504].includes(response.status) || evidence ? 'failure' : 'neutral');
-        if (evidence) throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', httpStatus: response.status });
+        lease.finish(response.status >= 500 ? 'failure' : 'neutral');
+        if (!isUnbilledGatewayRejection(response.status, body)) {
+          throw new ModelStepTransportError({ kind: 'transport_unknown', code: 'MODEL_TRANSPORT_UNKNOWN', httpStatus: response.status });
+        }
         if ([429, 502, 503, 504].includes(response.status)) {
           const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
           if (attempt < maxRetries && !effectiveSignal?.aborted) {
@@ -197,9 +202,11 @@ export class AiSdkModelAdapter {
         if (part.type === 'reasoning-delta' || part.type === 'tool-call') mixedTokens = true;
       }
       const flushed = await observer?.flush?.();
+      signal?.throwIfAborted();
       timing.visible(typeof flushed === 'string' ? flushed : '');
       const [usage, calls, text, finishReason, response] = await Promise.all([
         result.usage, result.toolCalls, result.text, result.finishReason, result.response]);
+      signal?.throwIfAborted();
       const accounted = settleTokenUsage({ inputTokens: 1, maxOutputTokens: 1, reservedTokens: 2 }, usage.raw);
       outputTokens = accounted.known ? accounted.outputTokens : null;
       if (usage.outputTokenDetails?.reasoningTokens || accounted.reasoningTokens) mixedTokens = true;

@@ -66,7 +66,7 @@ test('production SDK/tool/journal roundtrip binds own evidence before parse, rej
     let sends = 0, quoteReads = 0, citeForeign = false, firstEvidence = '';
     const wires: string[] = [];
     const model = new ModelStepService({ getLlmConfig: async () => ({ source: 'user', apiKey: 'fake-key',
-      baseUrl: 'https://fixture.example/v1', fastModel: 'fake', slowModel: 'fake' }) },
+      baseUrl: 'https://fixture.example/v1', fastModel: 'gpt-4o', slowModel: 'gpt-4o' }) },
     new AiSdkModelAdapter(async (_url, init) => {
       sends += 1; const body = JSON.parse(String(init?.body)); wires.push(JSON.stringify(body));
       const toolMessages = body.messages.filter((message: { role: string }) => message.role === 'tool');

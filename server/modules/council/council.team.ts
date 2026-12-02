@@ -1,6 +1,8 @@
 import type { CouncilMember } from '../../../shared/council.interface';
 import type { TeamExecutionContext } from '../../../shared/team-workspace.interface';
 import type { TaskPlan } from './council.tasks';
+import { decodeStructured } from '../research-core/structured-output';
+import { researchDeliverySchema, researchValuationDeliverySchema, researchReviewSchema, researchBatchReviewSchema } from './council-model-schemas';
 
 /** An upstream retry invalidates its transitive dependents, including an old accepted summary. */
 export function dependentTeamWorkKeys(tasks: Array<{ workKey?: string | null; dependencyWorkKeys?: string[] }>, selected: string): Set<string> {
@@ -13,8 +15,17 @@ export function dependentTeamWorkKeys(tasks: Array<{ workKey?: string | null; de
   return result;
 }
 
-export function parseSavedTeamResponse(saved: { data?: unknown; text?: string }): unknown {
+export function parseSavedTeamResponse(saved: { data?: unknown; text?: string; schemaName?: string; strictJsonSchema?: boolean; responseErrorCode?: string }): unknown {
+  if (saved.responseErrorCode) throw new Error(saved.responseErrorCode);
   if (saved.data !== undefined && saved.data !== null) return saved.data;
+  if (saved.schemaName) {
+    const schemas = { research_delivery: researchDeliverySchema, research_valuation_delivery: researchValuationDeliverySchema,
+      research_review: researchReviewSchema, research_batch_review: researchBatchReviewSchema };
+    if (!Object.hasOwn(schemas, saved.schemaName)) throw new Error('LLM_INVALID_JSON');
+    const parsed = decodeStructured(saved.text ?? '', { name: saved.schemaName, schema: schemas[saved.schemaName] }, saved.strictJsonSchema === true);
+    if (parsed.diagnostics.length) throw new Error('LLM_INVALID_JSON');
+    return parsed.data;
+  }
   const text = (saved.text ?? '').trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
   try { return JSON.parse(text); }
   catch {

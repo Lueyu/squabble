@@ -43,8 +43,11 @@ test('bundled tokenizer matches fixed mixed-language financial corpus without ne
 
 test('context respects both model window and user limits, including disabled billing limits', () => {
   assert.equal(modelInputBudget('gpt-4o', DEFAULT_LLM_BUDGET), 6000);
+  assert.equal(modelInputBudget('gpt-4o', DEFAULT_LLM_BUDGET, 1800, 4), 5000,
+    'four planned calls retain their output reservations inside the task allowance');
+  assert.equal(modelInputBudget('gpt-4o', { ...DEFAULT_LLM_BUDGET, perTaskTokenLimit: 36000, maxInputTokens: 10000 }, 1000, 4), 8000);
   const disabled = { ...DEFAULT_LLM_BUDGET, enabled: false };
-  assert.equal(modelInputBudget('gpt-4o', disabled), 126968);
+  assert.equal(modelInputBudget('gpt-4o', disabled), 128_000 - 16_384 - 32);
   assert.ok(modelInputBudget('doubao-lite-4k', disabled) < 4096);
 });
 

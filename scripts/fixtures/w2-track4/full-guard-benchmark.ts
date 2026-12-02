@@ -162,6 +162,11 @@ export async function prepareGuardRun(f: FullGuardFixture, version: ProductionVe
     }
   }
   const model = new ModelStepService(f.settings, new OfflineAdapter());
+  if (version.label === BASELINE) {
+    // The f68e779 resolver had no packing metadata; do not inject a later contract into historical fixtures.
+    const resolveModel = model.resolve.bind(model);
+    model.resolve = async (...args) => { const resolved = await resolveModel(...args); Reflect.deleteProperty(resolved, 'prefixPackingVersion'); return resolved; };
+  }
   const resolved = await model.resolve(f.owner, f.connection.id, 'fast');
   await f.client`INSERT INTO agent_model_capabilities(owner,connection_id,model,config_hash,run_id,supported,enabled)
     VALUES(${f.owner},${resolved.connectionId},${resolved.model},${resolved.connectionConfigHash},${randomUUID()},true,true)

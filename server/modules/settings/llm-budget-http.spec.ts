@@ -186,7 +186,7 @@ test('output-free 503 retries with a zero release; success without usage preserv
   axios.defaults.adapter = async config => {
     bodies.push(JSON.parse(String(config.data)));
     return { status: bodies.length === 1 ? 503 : 200, statusText: '', headers: { 'retry-after': '0' }, config,
-      data: bodies.length === 1 ? {} : { choices: [{ message: { content: 'OK' } }] } };
+      data: bodies.length === 1 ? {} : { choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] } };
   };
   try {
     const result = await service.chatFast([{ role: 'user', content: 'fact' }], 'alice', {
@@ -234,7 +234,7 @@ test('JSON calls budget injected instructions and use compatible reasoning-model
     assert.equal(body.max_completion_tokens, 200);
     assert.equal(body.max_tokens, undefined);
     return { status: 200, statusText: '', headers: {}, config, data: {
-      choices: [{ message: { content: '{"ok":true}' } }],
+      choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
     } };
   };

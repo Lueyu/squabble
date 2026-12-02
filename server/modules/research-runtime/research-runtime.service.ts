@@ -67,12 +67,18 @@ export class ResearchRuntimeService {
   initialRequest(request: ModelStepRequest, frozenInput: unknown): ModelStepRequest {
     assertFrozenInputSnapshot(frozenInput);
     const complete = clone(request);
-    complete.promptVersion ??= registeredPrompt('runtime.frozen-input').promptVersion;
-    const frozenMessage = { role: 'system' as const, content: registeredPrompt('runtime.frozen-input').template.replace('${payload}', () => JSON.stringify(frozenInput.payload)) };
-    // Persisted requests without a packing version retain their historical prefix and hash.
-    complete.messages = request.promptPrefixVersion === 1
-      ? [...complete.messages.filter(message => message.role === 'system'), frozenMessage, ...complete.messages.filter(message => message.role !== 'system')]
-      : [frozenMessage, ...complete.messages];
+    const frozenMessage: ModelMessage = { role: 'system', content: registeredPrompt('runtime.frozen-input').template.replace('${payload}', () => JSON.stringify(frozenInput.payload)) };
+    if (complete.prefixPackingVersion !== undefined && complete.prefixPackingVersion !== 'static-first@1') {
+      throw new Error('RUNTIME_PREFIX_PACKING_VERSION_UNSUPPORTED');
+    }
+    if (complete.prefixPackingVersion === 'static-first@1' || complete.promptPrefixVersion === 1) {
+      complete.promptVersion ??= registeredPrompt('runtime.frozen-input').promptVersion;
+      complete.messages = [...complete.messages.filter(message => message.role === 'system'), frozenMessage,
+        ...complete.messages.filter(message => message.role !== 'system')];
+    } else {
+      // Saved pre-W2 requests retain their exact layout without an invented historical stamp.
+      complete.messages = [frozenMessage, ...complete.messages];
+    }
     return complete;
   }
 

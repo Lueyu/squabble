@@ -1,5 +1,5 @@
-import { registeredPrompt } from '../research-core/prompt-registry';
 import { summarizeCouncilHistory, type HistoryMessage } from './council-history';
+import { jsonChatMessages } from '../research-core/llm.service';
 import type { BuilderConfig } from '@shared/api.interface';
 import type { CouncilCandidate, CouncilMember, CouncilMessage } from '@shared/council.interface';
 import { stablePromptInput } from '../llm-budget/prompt-prefix';
@@ -15,7 +15,7 @@ interface ContextMessage {
 interface ContextInput {
   historyMessages?: HistoryMessage[];
   inputTokenLimit?: number; countInputTokens?: typeof estimateInputTokens;
-  model?: string; inputLimit?: number;
+  model?: string; inputLimit?: number; publicClaims?: CouncilMessage['claims'];
   thread?: ReturnType<typeof threadPromptContext>;
   ticker: string; candidate: CouncilCandidate | null; config: BuilderConfig; member: CouncilMember;
   turn: DialogueTurn; evidence: CouncilEvidence[]; userMessages: string[]; userMessageIds?: string[];
@@ -26,10 +26,10 @@ interface ContextInput {
 export function packDiscussionContext(input: ContextInput) {
   const inputLimit = input.inputLimit ?? input.inputTokenLimit ?? modelInputBudget(input.model ?? '', DEFAULT_LLM_BUDGET);
   const count = input.countInputTokens ?? estimateInputTokens;
-  const requestTokens = (data: object) => count([
-    { role: 'system', content: `${registeredPrompt('llm.json-protocol').template}\n${input.systemPrompt}` },
+  const requestTokens = (data: object) => count(jsonChatMessages([
+    { role: 'system', content: input.systemPrompt },
     { role: 'user', content: JSON.stringify(stablePromptInput(data)) },
-  ], input.model);
+  ]), input.model);
   const frozenIds = new Set(frozenOwnerEvidence(input.evidence).map(item => item.id));
   const profiles = [
     { evidence: 2100, history: 3, custom: 360, personality: 120, gaps: 160 },
@@ -46,6 +46,7 @@ export function packDiscussionContext(input: ContextInput) {
     const included = new Set(evidence.map(item => item.id));
     const base = {
     ...(input.thread ? { thread: input.thread } : {}),
+    ...(input.publicClaims ? { publicClaims: input.publicClaims } : {}),
     ticker: input.ticker, candidate: input.candidate, phase: input.turn.phase,
     ruleOnly: isRuleCandidate(input.config, input.candidate),
     criticalEvidenceMissing: criticalEvidenceGaps(input.evidence.filter(item => included.has(item.id) || item.sourceName === 'Data Unavailable')),

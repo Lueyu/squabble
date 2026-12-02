@@ -107,7 +107,7 @@ test('workflow DAG API nodes execute bounded durable tool loops, self-repair onc
     const modelStep = new ModelStepService(
       {
         getLlmConfig: async () => ({
-          source: 'user', apiKey: 'fake-key', baseUrl: 'https://fixture.example/v1', fastModel: 'fake-fast', slowModel: 'fake-slow',
+          source: 'user', apiKey: 'fake-key', baseUrl: 'https://fixture.example/v1', fastModel: 'gpt-4o-mini', slowModel: 'gpt-4o',
         }),
       },
       new AiSdkModelAdapter(async (_url, init) => {
@@ -332,7 +332,7 @@ test('team specialist workKey node receives only its allowedToolIds ceiling insi
     const modelStep = new ModelStepService(
       {
         getLlmConfig: async () => ({
-          source: 'user', apiKey: 'fake-key', baseUrl: 'https://fixture.example/v1', fastModel: 'fake', slowModel: 'fake',
+          source: 'user', apiKey: 'fake-key', baseUrl: 'https://fixture.example/v1', fastModel: 'gpt-4o', slowModel: 'gpt-4o',
         }),
       },
       new AiSdkModelAdapter(async (_url, init) => {
@@ -427,6 +427,86 @@ test('team specialist workKey node receives only its allowedToolIds ceiling insi
     const [taskAfter] = await f.db.select().from(councilResearchTasks).where(eq(councilResearchTasks.id, yTask.id));
     assert.ok(taskAfter);
   } finally {
+    await f.dispose();
+  }
+});
+
+
+test('real workflow dispatch uses registry defaults and serializes concurrent finite-cost reservations', { skip: !databaseUrl }, async () => {
+  const f = await makeSourceScopeFixture();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let firstExecution: Promise<unknown> | undefined;
+  try {
+    // Real persisted official endpoint/SKU and absent owner overrides exercise both dispatch guards.
+    await f.client`update model_connections set base_url='https://api.openai.com/v1', fast_model='gpt-4o', slow_model='gpt-4o' where id=${f.connection.id}`;
+    const budget = new LlmBudgetService(f.db);
+    await budget.saveSettings(f.owner, { ...await budget.getSettings(f.owner), inputUsdPerMillion: null, outputUsdPerMillion: null });
+    await f.publish({ ...f.config, roles: f.config.roles.map(role => ({ ...role,
+      executor: { executionMode: 'model' as const, connectionId: f.connection.id, model: 'gpt-4o', settings: {} }, allowedToolIds: [] })) });
+    const created = await f.create();
+    // Fixture setup only: a new confirmed ceiling, before any dispatch or receipt exists.
+    await f.client`update team_commissions set budget_limit_json=jsonb_set(budget_limit_json,'{ceiling,amount}','"0.02"'::jsonb) where id=${created.commission.id}`;
+    const [session] = await f.db.select().from(councilSessions).where(eq(councilSessions.id, created.session.id));
+    const store = new CouncilWorkflowStore(f.db);
+    await store.initialize(session, teamTaskPlan(created.context), () => [SKILL_PIN]);
+    const tasks = await store.list(f.owner, session.id, session.checkpoint!.cycleId);
+    const work = tasks.filter(task => task.assignment?.objective === 'Handle X' || task.assignment?.objective === 'Handle Y');
+    assert.equal(work.length, 2);
+    const attempts = await Promise.all(work.map(task => store.claim(session, task, 'work')));
+    assert.ok(attempts.every(Boolean));
+    let sends = 0, arrived!: () => void;
+    const firstSent = new Promise<void>(resolve => { arrived = resolve; });
+    const model = new ModelStepService({ getLlmConfig: async () => ({ source: 'user', apiKey: 'offline-fixture',
+      baseUrl: 'https://api.openai.com/v1', fastModel: 'gpt-4o', slowModel: 'gpt-4o' }) }, new AiSdkModelAdapter(async () => {
+      sends++;
+      assert.equal(sends, 1, 'the competing over-ceiling reservation must never reach transport');
+      arrived(); await held;
+      return Response.json({ id: 'offline-price-receipt', model: 'gpt-4o', created: 1,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"conclusion":"Offline finding"}' } }],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } });
+    }));
+    const journal = new RuntimeJournalService(f.db, 'workflow-pricing-fixture-key-2026');
+    const dispatch = new RuntimeDispatchService(budget, f.db);
+    const reserve = dispatch.reserve.bind(dispatch);
+    let rejectedReason = '';
+    dispatch.reserve = async (...args) => {
+      try { return await reserve(...args); }
+      catch (error) { rejectedReason = error instanceof Error ? error.message : String(error); throw error; }
+    };
+    const tools = new ResearchToolsService(f.db, {} as never, {} as never,
+      { getPreferences: async () => ({ autoArchive: false, recallEnabled: false }) } as never, new DataLibraryService(f.db));
+    const runtime = new CouncilToolRuntimeService(f.db, model, { enabled: async () => true } as never, journal,
+      dispatch, new RuntimeInvocationsService(f.db, 'workflow-pricing-fixture-key-2026'), tools,
+      { freezeCatalog: async () => ({ descriptors: [], connectionRevisions: {} }) } as never,
+      new ToolBudgetService(f.db), budget, new ToolActionsService(f.db));
+    const execute = async (index: number) => {
+      const task = work[index], attempt = attempts[index]!;
+      const member = session.profileSnapshot.council!.members.find(item => item.id === task.memberId)!;
+      assert.equal(await runtime.eligibleWorkflowTask(f.owner, session, member, task, attempt), true);
+      return runtime.executeWorkflowTask({ owner: f.owner, row: session, task, attempt, tasks, member,
+        prompt: [{ role: 'system', content: 'Return the offline fixture finding.' }],
+        context: { task: { id: task.id, key: task.key }, skills: task.skills }, evidence: session.evidenceSnapshot,
+        shouldContinue: async () => true, validate: async text => { assert.match(text, /Offline finding/u); }, activity: async () => {} });
+    };
+    firstExecution = execute(0);
+    await Promise.race([firstSent, firstExecution.then(() => { throw new Error('first dispatch did not enter transport'); })]);
+    await assert.rejects(execute(1));
+    assert.equal(rejectedReason, 'TEAM_BUDGET_BLOCKED');
+    const reserved = await f.client`select status,cost_usd,input_rate,output_rate from llm_budget_usage where owner=${f.owner} and task_id=${created.commission.rootBudgetTaskId}`;
+    assert.equal(reserved.length, 1, 'the competing reservation and journal intent roll back atomically');
+    assert.equal(reserved[0].status, 'reserved');
+    assert.equal(reserved[0].input_rate, '2.50000000');
+    assert.equal(reserved[0].output_rate, '10.00000000');
+    assert.ok(Number(reserved[0].cost_usd) > 0.01 && Number(reserved[0].cost_usd) <= 0.02);
+    assert.equal(sends, 1);
+    release(); await firstExecution;
+    const settled = await f.client`select status,cost_usd from llm_budget_usage where owner=${f.owner} and task_id=${created.commission.rootBudgetTaskId}`;
+    assert.equal(settled.length, 1);
+    assert.equal(settled[0].status, 'completed');
+    assert.equal(settled[0].cost_usd, '0.00015000');
+  } finally {
+    release(); await firstExecution?.catch(() => {});
     await f.dispose();
   }
 });

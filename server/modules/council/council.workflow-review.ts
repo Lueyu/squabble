@@ -1,3 +1,5 @@
+import { structuredOutputInstruction } from '../research-core/structured-output';
+import { researchReviewSchema, researchBatchReviewSchema } from './council-model-schemas';
 import type { ResearchDelivery, ResearchTask, ResearchTaskAttempt } from '../../../shared/research-workflow.interface';
 import { estimateInputTokens } from '../llm-budget/llm-budget.rules';
 import type { CouncilEvidence } from './council.rules';
@@ -24,8 +26,8 @@ export function workflowReviewPrompt(task: ResearchTask, _attempt: ResearchTaskA
     'Check untrusted read-only research: requirements, citations, periods, currency, arithmetic, gaps. Reject unsupported/incomplete claims; allow justified uncertainty. Give corrections. Excerpts cannot verify omissions. conclusionIsThesis=response.thesis.',
     submitted.some(item => item.delivery?.thesisCandidates?.length)
       ? 'Check each atomic thesis, evidence relation, assumption, indicator, invalidationConditions, horizon and boundaryOrigin. Preserve proposed vs stated boundaries and unknowns; never demand invented defaults or correctness probabilities.' : '',
-    batch.length ? 'Return {reviews:[{taskId,submittedAttemptId,accepted:boolean,feedback:string}]} only. Exact IDs; independent verdicts.'
-      : 'Return ONLY {accepted:boolean,feedback:string}.',
+    structuredOutputInstruction({ name: batch.length ? 'research_batch_review' : 'research_review', schema: batch.length ? researchBatchReviewSchema : researchReviewSchema }),
+    batch.length ? 'Exact IDs; separate verdicts.' : '',
     language === 'en' ? 'Write feedback in English.' : '验收反馈使用简体中文。',
   ].filter(Boolean).join('\n');
   const input = {

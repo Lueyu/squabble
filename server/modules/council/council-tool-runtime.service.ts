@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { registeredPrompt, registeredWorkflowPrompt } from '../research-core/prompt-registry';
 import { CouncilRuntimeGuard, readCouncilGuardSnapshot, selectCouncilGuardDependencies, councilGuardIds, storedGuardSelection, storedGuardSnapshot } from './council-runtime-guard';
 import { CouncilStreamService } from './council-stream.service';
+import { assertModelCostCeiling } from '../../database/model-cost-ceiling';
 import { stablePromptInput } from '../llm-budget/prompt-prefix';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -325,7 +326,7 @@ export class CouncilToolRuntimeService {
         messages: [...input.prompt.filter(message => message.role === 'system'), { role: 'user',
           content: 'Use the complete immutable research context in the protected frozen-input message. Return only the requested final contribution JSON after any required tool calls.' }] };
       request.promptVersion = registeredPrompt('council.discussion').promptVersion;
-      request.promptPrefixVersion = 1;
+      request.prefixPackingVersion = 'static-first@1';
       const sourceVersionKeys = `{${sourceVersions.map(item => item.sourceVersionId).join(',')}}`;
       const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
         WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
@@ -705,7 +706,7 @@ export class CouncilToolRuntimeService {
         ],
       };
       request.promptVersion = registeredWorkflowPrompt(task.key).promptVersion;
-      request.promptPrefixVersion = 1;
+      request.prefixPackingVersion = 'static-first@1';
       const sourceVersionKeys = `{${sourceVersions.map(item => item.sourceVersionId).join(',')}}`;
       const datasetIds = sourceVersions.length ? await this.db.execute(sql`SELECT id FROM research_dataset_versions
         WHERE owner=${owner} AND source_version_id=ANY(${sourceVersionKeys}::uuid[])`) : [];
@@ -859,15 +860,8 @@ export class CouncilToolRuntimeService {
             if (commission.budgetLimit.ceiling.amount !== null) {
               const frozenRates = commission.inputSnapshot.costRates as { inputUsdPerMillion: string; outputUsdPerMillion: string } | null;
               if (!frozenRates) throw new ConflictException('TEAM_BUDGET_BLOCKED');
-              const costs = await tx.execute(sql`SELECT s.input_usd_per_million IS NULL OR s.output_usd_per_million IS NULL AS unknown,
-                s.input_usd_per_million IS DISTINCT FROM ${frozenRates.inputUsdPerMillion}::numeric OR s.output_usd_per_million IS DISTINCT FROM ${frozenRates.outputUsdPerMillion}::numeric AS rates_changed,
-                coalesce((SELECT sum((u.input_tokens*s.input_usd_per_million+
-                  CASE WHEN u.status IN ('reserved','failed_unknown') THEN u.max_output_tokens ELSE u.output_tokens END*s.output_usd_per_million)/1000000)
-                  FROM llm_budget_usage u WHERE u.owner=s.owner AND u.task_id=${commission.rootBudgetTaskId}),0) > ${commission.budgetLimit.ceiling.amount}::numeric AS blocked
-                FROM (SELECT ${owner}::uuid AS owner) o LEFT JOIN llm_budget_settings s ON s.owner=o.owner`);
-              if (costs[0]?.unknown !== false || costs[0]?.blocked === true || costs[0]?.rates_changed === true) {
-                throw new ConflictException('TEAM_BUDGET_BLOCKED');
-              }
+              await assertModelCostCeiling(tx, owner, commission.rootBudgetTaskId,
+                commission.budgetLimit.ceiling.amount, frozenRates);
             }
           }
           const [current] = await tx.select().from(councilSessions).where(and(eq(councilSessions.owner, owner),

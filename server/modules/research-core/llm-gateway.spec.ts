@@ -8,6 +8,7 @@ import { modelGateway, sleepWithAbort } from './gateway-resilience';
 import { AiSdkModelAdapter } from './ai-sdk-model.adapter';
 import { resolveModelCapabilities } from '../llm-budget/model-registry';
 import { settleTokenUsage } from '../llm-budget/llm-budget.rules';
+import { structuredOutputInstruction } from './structured-output';
 
 const messages = [{ role: 'user' as const, content: 'Offline fixture only' }];
 let fixtureId = 0;
@@ -318,7 +319,7 @@ test('schema instructions occur once per send across prepacked/plain prompts, fa
     for (const mode of ['fallback', 'repair']) for (const prepacked of [false, true]) {
       const f = fixture(mode === 'fallback' ? 'gpt-4.1' : 'unknown-offline-model');
       const schema = z.object({ answer: z.string() });
-      const contract = JSON.stringify(z.toJSONSchema(schema, { target: 'draft-7' }));
+      const contract = structuredOutputInstruction({ name: 'decision', schema });
       let sends = 0;
       axios.defaults.adapter = async config => {
         sends++;
@@ -328,7 +329,7 @@ test('schema instructions occur once per send across prepacked/plain prompts, fa
         return mode === 'fallback' && sends === 1 ? response(config, undefined, 503)
           : response(config, mode === 'repair' && sends === 1 ? '{"answer":17}' : '{"answer":"wait"}');
       };
-      const input = prepacked ? [{ role: 'system' as const, content: `Output contract: ${contract}` }, ...messages] : messages;
+      const input = prepacked ? [{ role: 'system' as const, content: contract }, ...messages] : messages;
       const result = await f.service.chatFastJSON(input, 'owner', {
         structuredOutput: { name: 'decision', schema, schemaInMessages: prepacked, repair: true },
         retryPolicy: 'none', ...(mode === 'fallback' ? { fallbackConnectionIds: ['fallback'] } : {}),
@@ -392,4 +393,124 @@ test('integrated schema calls preserve provider identity, cache breakpoints and 
       assert.equal(attempt.estimatedCostUsd, cacheWrite ? null : 0.00003);
     }
   } finally { axios.defaults.adapter = original; }
+});
+
+test('503 SSE, HTML, truncated JSON and unrecognized bodies stay charged and never retry or fallback', async () => {
+  const original = axios.defaults.adapter;
+  try {
+    for (const body of ['data: {"choices":[{"delta":{"content":"generated"}}]}\n\n',
+      'data: {"usage":{"total_tokens":12}}\n\n', '{"choices":[', '<html>upstream timed out</html>',
+      { partial_result: 'generated' }, { error: { message: 'partial', usage: { total_tokens: 12 } } }]) {
+      const f = fixture(); let sends = 0;
+      axios.defaults.adapter = async config => { sends++; return { ...response(config, undefined, 503), data: body }; };
+      await assert.rejects(f.service.chatFastJSON(messages, 'owner', { fallbackConnectionIds: ['fallback'],
+        structuredOutput: { name: 'decision', schema: z.object({ answer: z.string() }), repair: true } }));
+      assert.equal(sends, 1); assert.equal(f.reservations.length, 1);
+      assert.deepEqual(f.settlements, [{ id: 'reservation-0', usage: undefined, failed: true }]);
+    }
+  } finally { axios.defaults.adapter = original; }
+});
+
+test('every SDK HTTP error inspects output before allowing zero-cost rejection, including 400/401', async () => {
+  for (const status of [400, 401, 403, 422, 429, 503]) {
+    for (const text of [JSON.stringify({ choices: [{ message: { content: 'generated' } }], usage: { total_tokens: 12 } }),
+      'data: {"usage":{"total_tokens":12}}\n\n', '{"error":']) {
+      let sends = 0;
+      const adapter = new AiSdkModelAdapter(async () => { sends++; return new Response(text, { status }); });
+      await assert.rejects(adapter.generate({ owner: 'fixture', model: 'fixture', messages,
+        connectionId: '', connectionRevision: 1, catalog: { descriptors: [], aliases: {} } } as never,
+      { baseUrl: 'https://sdk-errors.invalid/v1', apiKey: 'fixture' }),
+      error => error instanceof Error && 'kind' in error && error.kind === 'transport_unknown'
+        && 'httpStatus' in error && error.httpStatus === status);
+      assert.equal(sends, 1);
+    }
+  }
+});
+
+test('cancellation during settlement or an async receipt retains real usage and receipt but blocks success', async () => {
+  const original = axios.defaults.adapter;
+  try {
+    for (const phase of ['settle', 'receipt']) for (const mode of ['signal', 'guard']) {
+      const f = fixture(); const controller = new AbortController(); let active = true;
+      let sends = 0; let executed = 0; const receipts: number[] = [];
+      const cancel = () => { if (mode === 'signal') controller.abort(); else active = false; };
+      const settle = f.budgets.settle;
+      f.budgets.settle = async (...args) => { const value = await settle(...args);
+        await Promise.resolve(); if (phase === 'settle') cancel(); return value; };
+      axios.defaults.adapter = async config => { sends++; return response(config); };
+      await assert.rejects(f.service.chatFastJSON(messages, 'owner', {
+        signal: controller.signal, shouldContinue: async () => active,
+        structuredOutput: { name: 'decision', schema: z.object({ answer: z.string() }), repair: true },
+        onExecuted: () => { executed++; },
+        onResponseReceived: async receipt => { receipts.push(receipt.totalTokens);
+          await Promise.resolve(); if (phase === 'receipt') cancel(); },
+      }), /cancelled/);
+      assert.equal(sends, 1); assert.equal(f.settlements.length, 1);
+      assert.equal(f.settlements[0].failed, false);
+      assert.deepEqual(receipts, [12]); assert.equal(executed, 0);
+      assert.equal(f.spans.some(span => span.status === 'completed' && span.name === 'model-schema-validation'), false);
+    }
+  } finally { axios.defaults.adapter = original; }
+});
+
+test('filtered, refused, missing or unknown finish reasons reject valid JSON without repair and keep known usage', async () => {
+  const original = axios.defaults.adapter;
+  try {
+    for (const reason of ['content_filter', 'refusal', 'safety', 'tool_calls', 'unexpected_abort', null, undefined, 'stop-refusal']) {
+      const f = fixture(); let sends = 0; let executed = 0; const receipts: number[] = [];
+      const receiptErrors: Array<string | undefined> = [];
+      axios.defaults.adapter = async config => {
+        sends++; const result = response(config);
+        return { ...result, data: { ...result.data, choices: [{
+          finish_reason: reason === 'stop-refusal' ? 'stop' : reason,
+          message: { content: '{"answer":"wait"}', ...(reason === 'stop-refusal' ? { refusal: 'denied' } : {}) },
+        }] } };
+      };
+      await assert.rejects(f.service.chatFastJSON(messages, 'owner', { fallbackConnectionIds: ['fallback'],
+        structuredOutput: { name: 'decision', schema: z.object({ answer: z.string() }), repair: true },
+        onExecuted: () => { executed++; }, onResponseReceived: async receipt => {
+          receipts.push(receipt.totalTokens); receiptErrors.push(receipt.responseErrorCode);
+        },
+      }), /LLM_OUTPUT_REJECTED|LLM_FINISH_REASON_UNKNOWN/);
+      assert.equal(sends, 1); assert.equal(f.settlements.length, 1); assert.equal(f.settlements[0].failed, false);
+      assert.deepEqual(receipts, [12]); assert.equal(executed, 0);
+      assert.deepEqual(receiptErrors, [['content_filter', 'refusal', 'safety', 'stop-refusal'].includes(reason ?? '')
+        ? 'LLM_OUTPUT_REJECTED' : 'LLM_FINISH_REASON_UNKNOWN']);
+    }
+  } finally { axios.defaults.adapter = original; }
+});
+
+test('one credential quota cannot trip another owner circuit while 5xx still trips the shared provider', async () => {
+  const original = axios.defaults.adapter;
+  try {
+    const f = fixture(); const configFor = f.settings.getLlmConfig; let sends = 0;
+    f.settings.getLlmConfig = async (owner, connection) => ({ ...await configFor(owner, connection), apiKey: `${owner}-key` });
+    axios.defaults.adapter = async config => { sends++;
+      return response(config, undefined, String(config.headers.Authorization).includes('A-key') ? 429 : 200); };
+    for (let count = 0; count < 5; count++) await assert.rejects(f.service.chatFast(messages, 'A', { retryPolicy: 'none' }));
+    assert.equal((await f.service.chatFast(messages, 'B', { retryPolicy: 'none' })).content, '{"answer":"wait"}');
+    assert.equal(sends, 6);
+    const unavailable = fixture(); let failures = 0;
+    axios.defaults.adapter = async config => { failures++; return response(config, undefined, 503); };
+    for (let count = 0; count < 5; count++) await assert.rejects(unavailable.service.chatFast(messages, 'A', { retryPolicy: 'none' }));
+    await assert.rejects(unavailable.service.chatFast(messages, 'B', { retryPolicy: 'none' }), /CIRCUIT_OPEN/);
+    assert.equal(failures, 5);
+  } finally { axios.defaults.adapter = original; }
+});
+
+test('SDK credential-specific 429 is neutral to the shared provider circuit', async () => {
+  let sends = 0;
+  const adapter = new AiSdkModelAdapter(async (_url, init) => {
+    sends++;
+    if (new Headers(init?.headers).get('authorization')?.includes('A-key')) return Response.json({ error: 'quota' }, { status: 429 });
+    return Response.json({ id: 'B-receipt', model: 'fixture', created: 1,
+      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'B completed' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } });
+  }, { maxRetries: 0 });
+  const request = { owner: 'fixture', model: 'fixture', messages,
+    connectionId: '', connectionRevision: 1, catalog: { descriptors: [], aliases: {} } } as never;
+  for (let count = 0; count < 5; count++) await assert.rejects(adapter.generate(request,
+    { baseUrl: 'https://sdk-quota.invalid/v1', apiKey: 'A-key' }));
+  assert.equal((await adapter.generate(request, { baseUrl: 'https://sdk-quota.invalid/v1', apiKey: 'B-key' })).text, 'B completed');
+  assert.equal(sends, 6);
 });

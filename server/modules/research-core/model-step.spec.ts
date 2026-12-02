@@ -40,7 +40,7 @@ test('deterministic 4xx and ambiguous socket errors never retry while 429/503 pe
   let badRequestSends = 0;
   const badRequestAdapter = new AiSdkModelAdapter(async () => {
     badRequestSends += 1;
-    return new Response('invalid schema', { status: 400 });
+    return Response.json({ error: 'invalid schema' }, { status: 400 });
   }, { retryBaseDelayMs: 1 });
   await assert.rejects(
     badRequestAdapter.generate(request, connection),
@@ -52,7 +52,7 @@ test('deterministic 4xx and ambiguous socket errors never retry while 429/503 pe
   let authSends = 0;
   const authAdapter = new AiSdkModelAdapter(async () => {
     authSends += 1;
-    return new Response('unauthorized', { status: 401 });
+    return Response.json({ error: 'unauthorized' }, { status: 401 });
   }, { retryBaseDelayMs: 1 });
   await assert.rejects(
     authAdapter.generate(request, connection),
@@ -76,7 +76,7 @@ test('deterministic 4xx and ambiguous socket errors never retry while 429/503 pe
   let gatewaySends = 0;
   const gatewayAdapter = new AiSdkModelAdapter(async () => {
     gatewaySends += 1;
-    return new Response('unavailable', { status: 503, headers: { 'retry-after': '0' } });
+    return Response.json({ error: 'unavailable' }, { status: 503, headers: { 'retry-after': '0' } });
   }, { retryBaseDelayMs: 1 });
   await assert.rejects(
     gatewayAdapter.generate(request, connection),
@@ -89,7 +89,7 @@ test('deterministic 4xx and ambiguous socket errors never retry while 429/503 pe
   const recoveringAdapter = new AiSdkModelAdapter(async () => {
     rateLimitedSends += 1;
     if (rateLimitedSends < 3) {
-      return new Response('rate limited', { status: 429, headers: { 'retry-after': '0.005' } });
+      return Response.json({ error: 'rate limited' }, { status: 429, headers: { 'retry-after': '0.005' } });
     }
     return Response.json({
       id: 'recovered-after-429', model: request.model, created: 1,

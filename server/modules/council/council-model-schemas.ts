@@ -15,6 +15,11 @@ export const researchDeliverySchema = z.object({
 }).strict();
 
 export const researchReviewSchema = z.object({ accepted: z.boolean(), feedback: text(2000) }).strict();
+export const researchValuationDeliverySchema = researchDeliverySchema.extend({
+  valuationScenario: z.object({ metric: z.enum(['earnings', 'revenue', 'book_value']),
+    multiples: z.object({ bear: z.number().finite().nonnegative(), base: z.number().finite().nonnegative(),
+      bull: z.number().finite().nonnegative() }).strict() }).strict(),
+});
 export const researchBatchReviewSchema = z.object({ reviews: z.array(researchReviewSchema.extend({
   taskId: text(200), submittedAttemptId: text(200),
 })).min(1).max(10) }).strict();

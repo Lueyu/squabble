@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { z } from 'zod';
-import { decodeStructured, structuredResponseFormat } from './structured-output';
+import { decodeStructured, structuredResponseFormat, structuredOutputInstruction } from './structured-output';
 
 test('strict schema and local validation derive from one Zod source, optional null sentinels restore correctly', () => {
   const schema = z.object({ decision: z.enum(['wait', 'reject']), reason: z.string().optional(), currency: z.string().nullable(),
@@ -58,4 +58,14 @@ test('strict requests reject unsupported roots, open maps and tuples instead of 
     assert.throws(() => structuredResponseFormat({ name: 'unsupported', schema }, true), /LLM_JSON_SCHEMA_UNSUPPORTED/);
   }
   assert.throws(() => structuredResponseFormat({ name: 'invalid/schema', schema: z.object({}) }, true), /NAME_INVALID/);
+});
+
+test('compact schema prompts distinguish nullable alternatives from arrays', () => {
+  const instruction = structuredOutputInstruction({ name: 'shape', schema: z.object({
+    currency: z.string().nullable(), choice: z.union([z.literal('a'), z.literal('b')]), evidenceIds: z.array(z.string()),
+  }) });
+  const description = JSON.parse(instruction.slice(instruction.indexOf('{')));
+  assert.equal(description.currency, 'string|null');
+  assert.equal(description.choice, 'a|b');
+  assert.deepEqual(description.evidenceIds, ['string']);
 });

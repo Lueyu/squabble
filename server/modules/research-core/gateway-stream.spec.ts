@@ -67,7 +67,7 @@ test('SDK safe retry preserves cache write/read/reasoning usage, tool events, pr
   const gateway = new GatewayResilience(limits); let sends = 0; let measured: StreamTiming;
   const adapter = new AiSdkModelAdapter(async (_url, init) => {
     sends++;
-    if (sends === 1) return new Response('busy', { status: 503 });
+    if (sends === 1) return Response.json({ error: 'busy' }, { status: 503 });
     const body = JSON.parse(String(init?.body));
     assert.deepEqual(body.messages[0].cache_control, { type: 'ephemeral' });
     const tool = { tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{"ticker":"TEST"}' } }] };
@@ -123,7 +123,7 @@ test('strict Zod decoding and cache settlement survive raw SSE with one charged 
     axios.post = (async (_url: unknown, rawBody: unknown) => {
       sends++;
       z.object({ stream: z.literal(true), response_format: z.object({ type: z.literal('json_schema') }) }).parse(rawBody);
-      if (sends === 1) return { status: 503, data: Readable.from(['busy']), headers: { 'retry-after': '0' } };
+      if (sends === 1) return { status: 503, data: Readable.from(['{"error":"busy"}']), headers: { 'retry-after': '0' } };
       return { status: 200, data: Readable.from([frame(chunk({ content: '{"content":"public final"}' }, 'stop')),
         frame({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25,
           prompt_tokens_details: { cached_tokens: 6 }, cache_creation_input_tokens: 4, completion_tokens_details: { reasoning_tokens: 2 } } }), 'data: [DONE]\n\n'].map(value => Buffer.from(value))) };
@@ -163,4 +163,95 @@ test('external cancellation aborts a stalled SDK stream and immediately releases
   await visible; abort.abort(); await rejected;
   assert.equal(sends, 1);
   const next = await gateway.acquire(new URL(connection.baseUrl).origin); next.finish('neutral');
+});
+
+
+test('all SDK HTTP error statuses retain inference evidence instead of authorizing zero settlement', async () => {
+  for (const status of [400, 401, 403, 422, 429, 503]) {
+    let sends = 0;
+    const adapter = new AiSdkModelAdapter(async () => {
+      sends++;
+      return new Response(frame(chunk({ content: 'paid partial' })), { status });
+    });
+    await assert.rejects(adapter.stream(request(), connection), error => error instanceof Error && 'kind' in error && error.kind === 'transport_unknown');
+    assert.equal(sends, 1, `HTTP ${status} inference evidence cannot authorize replay or zero release`);
+  }
+});
+
+test('ordinary 503 SSE evidence never retries/falls back and stays charged', async () => {
+  const original = axios.post; let sends = 0;
+  const settlements: unknown[] = [];
+  try {
+    axios.post = (async () => { sends++; return { status: 503, data: frame(chunk({ content: 'paid SSE body' })), headers: {} }; }) as never;
+    const llm = new LlmService({ getLlmConfig: async () => ({ source: 'environment', baseUrl: 'https://nonstream-evidence.invalid/v1', apiKey: 'fake', fastModel: 'fixture', slowModel: 'fixture' }) } as never,
+      { reserve: async () => ({ id: 'fixture', maxOutputTokens: 100 }), settle: async (_o: string, _id: string, usage: unknown, failed: boolean) => { settlements.push({ usage, failed }); return {}; } } as never);
+    await assert.rejects(llm.chatFast([{ role: 'user', content: 'fixture' }], 'owner', { route: { mode: 'api' }, fallbackConnectionIds: ['other'] }));
+    assert.equal(sends, 1); assert.deepEqual(settlements, [{ usage: undefined, failed: true }]);
+  } finally { axios.post = original; }
+});
+
+test('cancellation during settlement or a private receipt prevents result delivery after the known charge', async () => {
+  const original = axios.post;
+  try {
+    for (const stage of ['settlement', 'receipt']) {
+      const abort = new AbortController(); let sends = 0, settled = 0;
+      axios.post = (async () => { sends++; return { status: 200, data: { model: 'fixture', choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } } }; }) as never;
+      const llm = new LlmService({ getLlmConfig: async () => ({ source: 'environment', baseUrl: `https://cancel-${stage}.invalid/v1`, apiKey: 'fake', fastModel: 'fixture', slowModel: 'fixture' }) } as never,
+        { reserve: async () => ({ id: 'fixture', maxOutputTokens: 100 }), settle: async () => {
+          settled++; if (stage === 'settlement') abort.abort(); return { known: true, inputTokens: 10, outputTokens: 5, chargedTokens: 15 };
+        } } as never);
+      await assert.rejects(llm.chatFastJSON([{ role: 'user', content: 'fixture' }], 'owner', { route: { mode: 'api' }, signal: abort.signal,
+        onResponseReceived: async () => { if (stage === 'receipt') abort.abort(); } }));
+      assert.equal(sends, 1); assert.equal(settled, 1, 'cancellation never rolls back or repeats the completed charge');
+    }
+  } finally { axios.post = original; }
+});
+
+test('cancellation during final public flush never returns a completed SDK result', async () => {
+  const abort = new AbortController(); let sends = 0;
+  const adapter = new AiSdkModelAdapter(async () => { sends++; return new Response(final, { headers: { 'content-type': 'text/event-stream' } }); });
+  await assert.rejects(adapter.stream(request(), connection, abort.signal, { onText: async text => text, flush: async () => { abort.abort(); } }));
+  assert.equal(sends, 1);
+});
+
+test('ambiguous streaming rejection bodies never permit retry or zero-cost settlement', async () => {
+  const original = axios.post;
+  try {
+    for (const body of ['busy', '<html>timeout</html>', '{"error":', '{"partial_result":"paid"}']) {
+      let sends = 0;
+      const adapter = new AiSdkModelAdapter(async () => { sends++; return new Response(body, { status: 503 }); });
+      await assert.rejects(adapter.stream(request(), connection), error => error instanceof Error && 'kind' in error && error.kind === 'transport_unknown');
+      assert.equal(sends, 1);
+      sends = 0;
+      const settlements: unknown[] = [];
+      axios.post = (async () => { sends++; return { status: 503, data: Readable.from([body]), headers: {} }; }) as never;
+      const llm = new LlmService({ getLlmConfig: async () => ({ source: 'environment', baseUrl: `https://ambiguous-${randomUUID()}.invalid/v1`, apiKey: 'fake', fastModel: 'fixture' }) } as never,
+        { reserve: async () => ({ id: 'reservation', maxOutputTokens: 100 }), settle: async (_owner: string, _id: string, usage: unknown) => { settlements.push(usage); return {}; } } as never);
+      await assert.rejects(llm.chatFast([{ role: 'user', content: 'fixture' }], 'owner', { route: { mode: 'api' }, streamObserver: {} }));
+      assert.equal(sends, 1); assert.deepEqual(settlements, [undefined]);
+    }
+  } finally { axios.post = original; }
+});
+
+test('streamed refusal keeps its charged private error receipt and never delivers JSON success', async () => {
+  const original = axios.post;
+  try {
+    for (const reason of ['stop', 'content_filter']) {
+      let sends = 0, executed = 0, settled = 0;
+      const receipts: Array<{ responseErrorCode?: string; totalTokens: number }> = [];
+      axios.post = (async () => { sends++; return { status: 200, data: Readable.from([
+        frame(chunk({ content: '{"answer":"wait"}', ...(reason === 'stop' ? { refusal: 'denied' } : {}) }, reason)),
+        'data: [DONE]\n\n',
+      ].map(value => Buffer.from(value))) }; }) as never;
+      const llm = new LlmService({ getLlmConfig: async () => ({ source: 'environment', baseUrl: `https://refusal-${randomUUID()}.invalid/v1`, apiKey: 'fake', fastModel: 'fixture' }) } as never,
+        { reserve: async () => ({ id: 'reservation', maxOutputTokens: 100 }), settle: async () => { settled++; return { known: true, inputTokens: 10, outputTokens: 2, chargedTokens: 12 }; } } as never);
+      await assert.rejects(llm.chatFastJSON([{ role: 'user', content: 'fixture' }], 'owner', { route: { mode: 'api' }, streamObserver: {},
+        structuredOutput: { name: 'decision', schema: z.object({ answer: z.string() }), repair: true },
+        onExecuted: () => { executed++; }, onResponseReceived: async receipt => { receipts.push(receipt); },
+      }), /LLM_OUTPUT_REJECTED/);
+      assert.equal(sends, 1); assert.equal(settled, 1); assert.equal(executed, 0);
+      assert.equal(receipts.length, 1); assert.equal(receipts[0].totalTokens, 12); assert.equal(receipts[0].responseErrorCode, 'LLM_OUTPUT_REJECTED');
+    }
+  } finally { axios.post = original; }
 });
