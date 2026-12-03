@@ -1,11 +1,11 @@
-import { CouncilStreamService } from './council-stream.service';
+import { CouncilStreamService, isArchivedStreamMember } from './council-stream.service';
 import { DEFAULT_LLM_BUDGET, modelInputBudget } from '../llm-budget/llm-budget.rules';
 import { reportRevisionSchema } from './council-model-schemas';
 import { councilReportSourceVisible } from '../../database/research-source-visibility';
 import { lockMemoryOwner } from '../research-memory/research-memory.fence';
 import { libraryEvidenceAvailable, libraryEvidenceReferences } from '../../database/data-library-visibility';
 import {
-  BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleInit,
+  BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleInit,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { isNull, and, desc, eq, gte, ilike, or, sql } from 'drizzle-orm';
@@ -1760,8 +1760,7 @@ export class CouncilService implements OnModuleInit {
     } catch (error) {
       if (error instanceof Error && error.message === 'STREAM_SCOPE_CHANGED') return;
       // Archival closes live progress. The workflow still settles previously dispatched work.
-      const reason = error instanceof HttpException ? error.getResponse() : undefined;
-      if (reason && typeof reason === 'object' && 'code' in reason && reason.code === 'AGENT_ARCHIVED') return;
+      if (isArchivedStreamMember(error)) return;
       throw error;
     }
   }

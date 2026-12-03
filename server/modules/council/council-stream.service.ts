@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { assertTeamExecutionFence } from '../../database/team-context';
 import { councilSessions } from '../../database/council.schema';
 import { and, eq, isNull } from 'drizzle-orm';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from '../../common/platform';
 import { PublicJsonStream } from '../research-core/public-json-stream';
@@ -21,6 +21,11 @@ export function streamCursor(value: unknown): string {
   if (typeof value !== 'string' || !/^(0|[1-9][0-9]{0,17})$/u.test(value)) throw new BadRequestException('INVALID_STREAM_CURSOR');
   return value;
 }
+export function isArchivedStreamMember(error: unknown): boolean {
+  const reason = error instanceof HttpException ? error.getResponse() : undefined;
+  return typeof reason === 'object' && reason !== null && 'code' in reason && reason.code === 'AGENT_ARCHIVED';
+}
+
 /** Append only public previews. Locking the session serializes allocation AND commit order. */
 export class CouncilStreamService {
   private static readonly changed = new EventEmitter();
@@ -41,15 +46,22 @@ export class CouncilStreamService {
     authorize?: () => Promise<void>): ModelStreamObserver {
     const projection = new PublicJsonStream(), streamId = randomUUID();
     let pending = '', first = true, timer: ReturnType<typeof setTimeout> | undefined;
-    let tail = Promise.resolve(), failure: unknown;
+    let tail = Promise.resolve(), failure: unknown, archived = false;
     const flush = async (): Promise<void> => {
       clearTimeout(timer); timer = undefined;
       const text = pending; pending = '';
       if (text) {
         const write = tail.then(async () => {
           if (failure) throw failure;
-          await authorize?.();
-          await this.append(owner, sessionId, revision, 'text_delta', { streamId, memberId, text, provisional: true });
+          if (archived) return;
+          try {
+            await authorize?.();
+            await this.append(owner, sessionId, revision, 'text_delta', { streamId, memberId, text, provisional: true });
+          } catch (error) {
+            if (!isArchivedStreamMember(error)) throw error;
+            // Stop publishing text while the existing transport drains its receipt.
+            archived = true;
+          }
         });
         tail = write.catch(error => { failure = error; });
         await write;
@@ -63,15 +75,17 @@ export class CouncilStreamService {
     };
     return { onText: async delta => {
       if (failure) throw failure;
+      if (archived) return '';
       const text = projection.push(delta);
       pending += text;
       if (pending && first) { first = false; await flush(); }
       else if (pending.length >= 512) await flush();
       else if (pending) schedule();
-      return text;
+      return archived ? '' : text;
     }, flush: async () => { await flush(); }, reset: async () => {
       clearTimeout(timer); pending = '';
       await tail;
+      if (archived) return;
       try { await this.append(owner, sessionId, revision, 'reset', { streamId, memberId }); }
       catch { /* Cleanup is advisory; the authenticated terminal snapshot clears previews too. */ }
     } };
