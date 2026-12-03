@@ -187,7 +187,14 @@ test('populated discussion preserves real SEC facts before optional prose or rea
     assert.ok(JSON.stringify(data.evidence).includes('364357000000'));
     assert.deepEqual(data.steering, [latest]);
     const measured = estimateInputTokens(jsonChatMessages([{ role: 'system', content: systemPrompt }, { role: 'user', content: JSON.stringify(data) }]));
-    if (latest.length === 500) assert.ok(measured <= 6000, `ordinary discussion should fit the global budget: ${measured}`);
+    if (latest.length === 500) {
+      assert.ok(measured <= 6000, `ordinary discussion should fit the global budget: ${measured}`);
+      const reply = data.conversation.find(message => message.id === 'm1');
+      assert.ok(reply?.questions?.includes('最新新闻是否改变了收入趋势？'));
+      assert.ok(reply?.reasoningSummary?.includes('现金流属于累计口径，需要核对季度与年度的区别'));
+      assert.ok(data.history.references.some(reference => reference.messageId === 'm1'));
+      assert.ok(!data.history.rollingSummary.some(summary => summary.messageId === 'm1'));
+    }
     else assert.ok(measured > 6000, 'oversized current context must remain oversized for the central pre-transport gate');
   }
 });

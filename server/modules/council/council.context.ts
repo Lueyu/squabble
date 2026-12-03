@@ -6,6 +6,7 @@ import { stablePromptInput } from '../llm-budget/prompt-prefix';
 import { estimateInputTokens, modelInputBudget, DEFAULT_LLM_BUDGET } from '../llm-budget/llm-budget.rules';
 import { byteExcerpt, criticalEvidenceGaps, evidenceExcerpts, frozenOwnerEvidence, isRuleCandidate, type CouncilEvidence } from './council.rules';
 import type { DialogueTurn } from './council.types';
+import { conversationExcerpt } from './council.dialogue';
 import type { threadPromptContext } from './council.thread';
 
 interface ContextMessage {
@@ -31,6 +32,13 @@ export function packDiscussionContext(input: ContextInput) {
     { role: 'user', content: JSON.stringify(stablePromptInput(data)) },
   ]), input.model);
   const frozenIds = new Set(frozenOwnerEvidence(input.evidence).map(item => item.id));
+  const typedFinancialIds = new Set(input.evidence.filter(item =>
+    item.metadata?.sources.some(source => source.kind === 'financial' && source.facts.length),
+  ).map(item => item.id));
+  const currentIds = new Set(input.currentDiscussion.map(message => message.id));
+  const previousIds = new Set(input.previousDiscussion.map(message => message.id));
+  const exchange = conversationExcerpt(input.currentDiscussion, 550);
+  const excerpts = new Map(exchange.map(reply => [reply.id, reply]));
   const profiles = [
     { evidence: 2100, history: 3, custom: 360, personality: 120, gaps: 160 },
     { evidence: 1700, history: 2, custom: 220, personality: 90, gaps: 140 },
@@ -41,8 +49,8 @@ export function packDiscussionContext(input: ContextInput) {
   ];
   const make = (limits: typeof profiles[number]) => {
     const evidence = evidenceExcerpts(input.evidence, limits.evidence).map(item => ({ ...item,
-      content: limits.evidenceText && item.metadata && !frozenIds.has(item.id)
-        ? byteExcerpt(item.content, limits.evidenceText) : item.content }));
+      content: limits.evidenceText && item.metadata && !frozenIds.has(item.id) && !('agentMemory' in item)
+        ? byteExcerpt(item.content, typedFinancialIds.has(item.id) ? 0 : limits.evidenceText) : item.content }));
     const included = new Set(evidence.map(item => item.id));
     const base = {
     ...(input.thread ? { thread: input.thread } : {}),
@@ -53,10 +61,9 @@ export function packDiscussionContext(input: ContextInput) {
     member: { name: input.member.name, role: input.member.roleTitle ?? input.member.role,
       personality: byteExcerpt(input.member.personality ?? '', limits.personality), focus: input.member.researchFocus,
       style: input.member.speakingStyle, instructions: input.member.rosterAgentId ? input.member.instructions : byteExcerpt(input.member.instructions, limits.custom) },
-    investorInstructions: byteExcerpt(input.config.customPrompt, limits.custom),
+    ...(limits.custom && input.config.customPrompt ? { investorInstructions: byteExcerpt(input.config.customPrompt, limits.custom) } : {}),
     steering: input.userMessages.slice(-1),
-    contextWindow: { olderContentIsExcerpted: true, summaryMode: 'deterministic-extractive-v2',
-      previousUserMessages: Math.max(0, input.userMessages.length - 1) },
+    conversation: exchange,
     availableResearch: ['financials', 'valuation', 'news', 'price', ...(input.config.council?.webResearch ? ['web'] : [])],
     evidenceExcerpts: true, evidence,
     gaps: input.evidence.filter((item) => item.sourceName === 'Data Unavailable').slice(0, 3)
@@ -72,13 +79,24 @@ export function packDiscussionContext(input: ContextInput) {
       countTokens: text => count([{ role: 'user', content: text }], input.model),
     }, limits.history);
 
-    return { ...base, history };
+    const previousDiscussion = history.recent.filter(message => previousIds.has(message.id));
+    const recent = new Map(history.recent.map(message => [message.id, message]));
+    const conversation = input.currentDiscussion.flatMap(message => {
+      const excerpt = excerpts.get(message.id);
+      const full = recent.get(message.id);
+      if (!excerpt && !full) return [];
+      return [{ ...excerpt, id: message.id, content: full?.content ?? excerpt.content }];
+    });
+    const visible = new Set(conversation.map(message => message.id));
+    history.rollingSummary = history.rollingSummary.filter(message => !visible.has(message.messageId));
+    history.recent = history.recent.filter(message => !previousIds.has(message.id) && !currentIds.has(message.id));
+    return { ...base, previousDiscussion, history, conversation };
   };
   let data = make(profiles[0]);
-  for (const profile of profiles) {
-    data = make(profile);
+  for (const profile of profiles.slice(1)) {
     if (requestTokens(data) <= inputLimit) break;
+    data = make(profile);
   }
-  // Truly oversized latest user text still fails at the central, configurable budget gate.
+  // Return protected overflow intact so the central pre-transport gate rejects it.
   return stablePromptInput(data);
 }
