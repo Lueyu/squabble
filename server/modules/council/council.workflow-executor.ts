@@ -445,6 +445,7 @@ export class CouncilWorkflowExecutor {
     } else {
       // Team attempts own paid retry authority and their saved response.
       // An implicit schema repair would bypass that authority and replace the receipt.
+      let dispatched = false;
       const options = {
         promptVersion: (review ? registeredPrompt('council.workflow-review') : registeredWorkflowPrompt(task.key)).promptVersion,
         streamObserver: review ? undefined : new CouncilStreamService(db).observer(row.owner, row.id, row.revision, member.id, () => this.deps.validateReferences?.(row)),
@@ -460,7 +461,13 @@ export class CouncilWorkflowExecutor {
         } } : {}),
         telemetryContext: { sessionId: row.id, revision: row.revision, cycleId: row.checkpoint!.cycleId,
           memberId: member.id, parentId: `workflow:${attempt.id}` },
-        retryPolicy: 'none' as const, timeoutMs: 120_000, connectionId: member.connectionId, route: { mode: 'api' as const }, shouldContinue: () => this.active(row), onDispatch };
+        retryPolicy: 'none' as const, timeoutMs: 120_000, connectionId: member.connectionId, route: { mode: 'api' as const },
+        shouldContinue: () => this.active(row, Boolean(teamContext && dispatched)),
+        onDispatch: async (submission?: { inputBytes: number }) => {
+          await onDispatch(submission);
+          dispatched = true;
+        },
+      };
       const result = member.model === 'slow' ? await this.deps.llm.chatSlowJSON(prompt, row.owner, options)
         : await this.deps.llm.chatFastJSON(prompt, row.owner, options);
       value = result.data; tokens = result.tokens; taskId = attempt.id; externalUsageUnknown = result.tokensKnown === false;

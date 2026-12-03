@@ -2,6 +2,14 @@ import 'reflect-metadata';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import axios, { type AxiosRequestConfig } from 'axios';
+import { LlmService, type ChatMessage } from '../research-core/llm.service';
+import { LlmBudgetService } from '../llm-budget/llm-budget.service';
+import { llmBudgetUsage } from '../../database/llm-budget.schema';
+import { ModelConnectionsService } from '../settings/model-connections.service';
+import { SettingsService } from '../settings/settings.service';
+import { encryptSecret } from '../settings/settings-security';
 import { and, eq } from 'drizzle-orm';
 import { TeamRunService } from './team-run.service';
 import { TeamRunScheduler } from './team-run.scheduler';
@@ -387,14 +395,48 @@ test('automatic-team archive stops new authority while its already dispatched Co
   let release!: () => void, started!: () => void;
   const providerWait = new Promise<void>(resolve => { release = resolve; });
   const dispatched = new Promise<void>(resolve => { started = resolve; });
-  let calls = 0;
-  const council = new CouncilService(f.db, { getInputLimit: async () => 32000, chatSlowJSON: async (prompt, _owner, callOptions) => {
-    await callOptions.onDispatch(); calls++; started(); await providerWait;
-    const input = JSON.parse(prompt[1].content);
-    return { tokens: 5, tokensKnown: true, data: { conclusion: 'Original automatic-team dispatched artifact', evidenceIds: input.evidence.map(item => item.id),
-      asOf: '2020-01-01T00:00:00.000Z', currency: 'USD', units: 'USD', assumptions: [], gaps: [], skillVersions: input.skills,
-      response: { thesis: 'Original automatic-team dispatched artifact', evidencePoints: [], risks: [], nextChecks: [] } } };
-  } } as never, undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.documents);
+  let calls = 0, originalText = '';
+  const encryptionBefore = process.env.SETTINGS_ENCRYPTION_KEY;
+  const encryptionKey = 'automatic-team-fictional-test-key';
+  process.env.SETTINGS_ENCRYPTION_KEY = encryptionKey;
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    assert.equal(request.url, '/v1/chat/completions');
+    assert.equal(body.stream, true);
+    assert.deepEqual(body.stream_options, { include_usage: true });
+    const input = JSON.parse(body.messages.find((message: ChatMessage) => message.role === 'user').content);
+    originalText = JSON.stringify({ response: { thesis: 'Original automatic-team dispatched artifact', evidencePoints: [], risks: [], nextChecks: [] },
+      conclusion: 'Original automatic-team dispatched artifact', evidenceIds: input.evidence.map((item: { id: string }) => item.id),
+      asOf: '2020-01-01T00:00:00.000Z', currency: 'USD', units: 'USD', assumptions: [], gaps: [], skillVersions: input.skills });
+    calls++;
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.flushHeaders();
+    started();
+    await providerWait;
+    const frame = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+    // The first post-archive frame contains an allowlisted public path and must exercise the projection fence.
+    response.write(frame({ model: 'fixture', choices: [{ index: 0, delta: { content: originalText }, finish_reason: null }] }));
+    // Usage arrives separately after the content that used to abort the transport.
+    response.end(frame({ model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+      + frame({ model: 'fixture', choices: [], usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } })
+      + 'data: [DONE]\n\n');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  await f.db.update(modelConnections).set({ baseUrl: 'https://8.8.8.8/v1',
+    apiKeyEnc: encryptSecret('fictional-provider-key', encryptionKey) }).where(eq(modelConnections.id, f.connection.id));
+  const budget = new LlmBudgetService(f.db);
+  const settle = t.mock.method(budget, 'settle');
+  const llm = new LlmService(new SettingsService(f.db, undefined, new ModelConnectionsService(f.db)), budget);
+  const post = axios.post.bind(axios);
+  const http = t.mock.method(axios, 'post', (url: string, body: unknown, config?: AxiosRequestConfig) => {
+    assert.equal(url, 'https://8.8.8.8/v1/chat/completions');
+    return post(`http://127.0.0.1:${address.port}/v1/chat/completions`, body, { ...config, proxy: false });
+  });
+  const council = new CouncilService(f.db, llm, undefined, undefined, undefined, undefined, budget, undefined, undefined, f.documents);
   const runtime = new TeamRuntimeAdapter(council), commissions = new TeamCommissionService(f.store, runtime);
   const runs = new TeamRunService(f.store, commissions), worker = new TeamCommissionWorker(f.store, runtime, commissions);
   const scheduler = new TeamRunScheduler(runs, new TradingMarketService({} as never), commissions, new TeamRunDelivery(runs, f.decisions, f.strategies, f.workspace));
@@ -408,23 +450,35 @@ test('automatic-team archive stops new authority while its already dispatched Co
     const [cycle] = await f.db.select().from(teamRunCycles).where(eq(teamRunCycles.agreementId, f.running.id));
     const [commission] = await f.db.select().from(teamCommissions).where(eq(teamCommissions.id, cycle.commissionId!));
     assert.equal((await f.db.select().from(councilResearchTasks).where(eq(councilResearchTasks.sessionId, commission.sessionId!)))[0].attempts[0].dispatched, true);
-    const progressCount = async () => (await f.client`select count(*)::int as n from council_stream_events
-      where session_id = ${commission.sessionId} and event_type = 'progress'`)[0].n;
-    const beforeArchive = await progressCount();
+    const publicEventCount = async () => (await f.client`select count(*)::int as n from council_stream_events
+      where session_id = ${commission.sessionId} and event_type in ('text_delta', 'progress')`)[0].n;
+    const beforeArchive = await publicEventCount();
     await f.roster.archive(f.owner, f.friend.id, { requestKey: randomUUID(), expectedRevision: f.friend.revision });
     await scheduler.runOnce(new Date('2026-11-12T09:00:00Z'));
     assert.equal((await f.db.select().from(councilSessions).where(eq(councilSessions.id, commission.sessionId!)))[0].status, 'running', 'archive is not an explicit pause of an existing paid receipt');
     assert.equal((await f.db.select().from(teamCommissions).where(eq(teamCommissions.id, commission.id)))[0].cancelRequestedAt, null);
     release();
     await Promise.all([...((council as unknown as { jobs: Map<string, Promise<void>> }).jobs.values())]);
-    await f.db.transaction(tx => assertTeamExecutionInTransaction(tx, f.owner, commissionContext(commission), { publication: true }));
     await worker.project(commission.id);
     const [task] = await f.db.select().from(councilResearchTasks).where(eq(councilResearchTasks.sessionId, commission.sessionId!));
     const [report] = await f.db.select().from(councilReports).where(eq(councilReports.sessionId, commission.sessionId!));
     assert.equal(task.state, 'accepted', JSON.stringify(task.attempts));
+    await f.db.transaction(tx => assertTeamExecutionInTransaction(tx, f.owner, commissionContext(commission), { publication: true }));
+    assert.equal(task.attempts.length, 1);
+    assert.equal(task.acceptedAttemptId, task.attempts[0].id);
+    assert.equal(task.attempts[0].savedResponse?.text, originalText);
+    assert.equal(task.attempts[0].tokens, 30);
+    const usage = await f.db.select().from(llmBudgetUsage).where(eq(llmBudgetUsage.owner, f.owner));
+    assert.equal(usage.length, 1);
+    assert.equal(usage[0].status, 'completed');
+    assert.equal(usage[0].inputTokens, 20);
+    assert.equal(usage[0].outputTokens, 10);
+    assert.equal(usage[0].chargedTokens, 30);
+    assert.ok(usage[0].settledAt);
+    assert.equal(settle.mock.callCount(), 1);
     assert.equal(report?.publicationOutcome, 'succeeded');
     assert.match(report.summary, /Original automatic-team dispatched artifact/u);
-    assert.equal(await progressCount(), beforeArchive, 'archived work settles privately without broadcasting more progress');
+    assert.equal(await publicEventCount(), beforeArchive, 'archived work settles privately without broadcasting more progress');
     assert.equal((await f.db.select().from(teamCommissions).where(eq(teamCommissions.id, commission.id)))[0].state, 'completed');
     await assert.rejects(f.db.transaction(tx => assertTeamRunCommissionAuthority(tx, f.owner, commission.id, true)), /TEAM_SCOPE_REVOKED|AGENT_ARCHIVED/u);
     await assert.rejects(f.db.transaction(tx => assertTeamRunAuthority(tx, f.owner, { agreementId: f.running.id, revision: f.running.revision, cycleId: cycle.id })), /TEAM_SCOPE_REVOKED/u);
@@ -432,13 +486,28 @@ test('automatic-team archive stops new authority while its already dispatched Co
     const [settledCycle] = await f.db.select().from(teamRunCycles).where(eq(teamRunCycles.id, cycle.id));
     assert.equal(settledCycle.state, 'observed', settledCycle.lastError ?? '');
     assert.equal(settledCycle.reportVersionId, report.researchVersionId);
+    await worker.runOnce();
+    await worker.project(commission.id);
     assert.equal(calls, 1);
+    assert.equal(http.mock.callCount(), 1);
+    assert.equal(settle.mock.callCount(), 1);
+    assert.deepEqual(await f.db.select().from(llmBudgetUsage).where(eq(llmBudgetUsage.owner, f.owner)), usage);
+    assert.equal(await publicEventCount(), beforeArchive);
     assert.equal((await f.db.select().from(teamRunCycles)).length, 1);
     assert.equal((await f.db.select().from(teamCommissions)).length, 1);
     assert.equal((await f.db.select().from(portfolioStrategyAssignments)).length, 0);
     assert.equal((await f.db.select().from(teamDecisions)).filter(decision => ['adopt', 'applied'].includes(decision.event)).length, 0);
     assert.equal((await f.db.select().from(paperAccounts).where(eq(paperAccounts.id, f.account.id)))[0].botEnabled, false);
-  } finally { release(); await Promise.allSettled([...((council as unknown as { jobs: Map<string, Promise<void>> }).jobs.values())]); await f.dispose(); }
+  } finally {
+    release();
+    await Promise.allSettled([...((council as unknown as { jobs: Map<string, Promise<void>> }).jobs.values())]);
+    http.mock.restore();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    if (encryptionBefore === undefined) delete process.env.SETTINGS_ENCRYPTION_KEY;
+    else process.env.SETTINGS_ENCRYPTION_KEY = encryptionBefore;
+    await f.dispose();
+  }
 });
 
 test('run overview keeps the exact report, policy installation and historical fill independent through handover and deletion', options, async () => {
