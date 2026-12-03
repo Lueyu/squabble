@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import axios from 'axios';
 import postgres from 'postgres';
@@ -97,8 +98,11 @@ test('a full Builder scan uses four budgeted council calls, fills once, and reus
 
     axios.defaults.adapter = async (request) => {
       assert.equal(request.url, 'https://workflow-model.invalid/v1/chat/completions');
-      const body = JSON.parse(String(request.data)) as { model: string; max_tokens: number;
+      const body = JSON.parse(String(request.data)) as { model: string; max_tokens: number; stream: boolean; stream_options: { include_usage: boolean };
         messages: Array<{ role: string; content: string }> };
+      assert.equal(request.responseType, 'stream');
+      assert.equal(body.stream, true);
+      assert.equal(body.stream_options.include_usage, true);
       assert.equal(body.max_tokens, 1000, 'the default account output budget caps the expanded council response allowance');
       const system = body.messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
       assert.match(system, /Write for the reader in English/);
@@ -117,13 +121,17 @@ test('a full Builder scan uses four budgeted council calls, fills once, and reus
       assert.equal(data.conversation.length, calls.length);
       const evidenceIds = data.evidence.slice(0, 2).map(item => item.id);
       calls.push({ role, model: body.model, evidenceIds });
-      return { status: 200, statusText: 'OK', headers: {}, config: request, data: {
-        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ decision: 'approve',
-          summary: `${role}: approve this bounded investor-authored price rule.`,
-          dissent: ['Financial research remains incomplete; this is a price-rule simulation.'],
-          nextReviewCondition: 'Review again only on a material change and within cadence limits.', evidenceIds }) } }],
-        usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
-      } };
+      const content = JSON.stringify({ decision: 'approve',
+        summary: `${role}: approve this bounded investor-authored price rule.`,
+        dissent: ['Financial research remains incomplete; this is a price-rule simulation.'],
+        nextReviewCondition: 'Review again only on a material change and within cadence limits.', evidenceIds });
+      const frames = [
+        JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }),
+        JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 } }),
+        '[DONE]',
+      ];
+      return { status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' }, config: request,
+        data: Readable.from(frames.map(frame => Buffer.from(`data: ${frame}\n\n`)), { objectMode: false }) };
     };
 
     const scan = await paper.runBotScan(owner);

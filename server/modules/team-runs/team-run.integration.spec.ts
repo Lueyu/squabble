@@ -408,6 +408,9 @@ test('automatic-team archive stops new authority while its already dispatched Co
     const [cycle] = await f.db.select().from(teamRunCycles).where(eq(teamRunCycles.agreementId, f.running.id));
     const [commission] = await f.db.select().from(teamCommissions).where(eq(teamCommissions.id, cycle.commissionId!));
     assert.equal((await f.db.select().from(councilResearchTasks).where(eq(councilResearchTasks.sessionId, commission.sessionId!)))[0].attempts[0].dispatched, true);
+    const progressCount = async () => (await f.client`select count(*)::int as n from council_stream_events
+      where session_id = ${commission.sessionId} and event_type = 'progress'`)[0].n;
+    const beforeArchive = await progressCount();
     await f.roster.archive(f.owner, f.friend.id, { requestKey: randomUUID(), expectedRevision: f.friend.revision });
     await scheduler.runOnce(new Date('2026-11-12T09:00:00Z'));
     assert.equal((await f.db.select().from(councilSessions).where(eq(councilSessions.id, commission.sessionId!)))[0].status, 'running', 'archive is not an explicit pause of an existing paid receipt');
@@ -421,6 +424,7 @@ test('automatic-team archive stops new authority while its already dispatched Co
     assert.equal(task.state, 'accepted', JSON.stringify(task.attempts));
     assert.equal(report?.publicationOutcome, 'succeeded');
     assert.match(report.summary, /Original automatic-team dispatched artifact/u);
+    assert.equal(await progressCount(), beforeArchive, 'archived work settles privately without broadcasting more progress');
     assert.equal((await f.db.select().from(teamCommissions).where(eq(teamCommissions.id, commission.id)))[0].state, 'completed');
     await assert.rejects(f.db.transaction(tx => assertTeamRunCommissionAuthority(tx, f.owner, commission.id, true)), /TEAM_SCOPE_REVOKED|AGENT_ARCHIVED/u);
     await assert.rejects(f.db.transaction(tx => assertTeamRunAuthority(tx, f.owner, { agreementId: f.running.id, revision: f.running.revision, cycleId: cycle.id })), /TEAM_SCOPE_REVOKED/u);

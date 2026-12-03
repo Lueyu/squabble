@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import axios from 'axios';
 import { eq } from 'drizzle-orm';
@@ -35,16 +36,21 @@ test('real team Council reports remain in owner history but never replace real-a
     const settings = new SettingsService(f.db, undefined, new ModelConnectionsService(f.db));
     const llm = new LlmService(settings, budget);
     let calls = 0;
-    t.mock.method(axios, 'post', async (url: string, body: { messages: Array<{ role: string; content: string }> }) => {
+    t.mock.method(axios, 'post', async (url: string, body: { stream?: boolean; messages: Array<{ role: string; content: string }> },
+      config: { responseType?: string }) => {
       assert.equal(url, 'https://8.8.8.8/v1/chat/completions');
+      assert.equal(body.stream, true);
+      assert.equal(config.responseType, 'stream');
       calls++;
       const input = JSON.parse(body.messages.find(message => message.role === 'user')!.content);
-      return { status: 200, data: { model: 'fixture', usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+      const receipt = { model: 'fixture', usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
         choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ conclusion: 'Team-only fixture conclusion',
           evidenceIds: input.evidence.slice(0, 1).map((item: { id: string }) => item.id), asOf: '2020-01-01T00:00:00.000Z',
           currency: 'USD', units: 'USD', assumptions: [], gaps: [], skillVersions: input.skills,
           response: { thesis: 'Team-only fixture conclusion', evidencePoints: ['Fictional team evidence'],
-            risks: ['Fictional uncertainty'], nextChecks: ['Next fixture'] } }) } }] } };
+            risks: ['Fictional uncertainty'], nextChecks: ['Next fixture'] } }) } }] };
+      return { status: 200, headers: { 'content-type': 'application/json' },
+        data: Readable.from([Buffer.from(JSON.stringify(receipt))]) };
     });
     const documents = new ResearchDocumentsService(f.db);
     const council = new CouncilService(f.db, llm, undefined, undefined, undefined, undefined, budget,
@@ -72,6 +78,8 @@ test('real team Council reports remain in owner history but never replace real-a
       assert.equal((await current.getDailyReports(f.owner, day)).history.length, 0);
       assert.equal((await current.get(f.owner, 'portfolio', day)).documentId, null);
       assert.equal((await documents.getVersion(f.owner, version.id)).id, version.id, 'Owner report reading remains available');
+      assert.ok((await documents.listVersions(f.owner, version.reportId)).some(item => item.id === version.id));
+      await assert.rejects(documents.getVersion(f.stranger, version.id), /REPORT_NOT_FOUND/);
     });
     await t.test('source session markers still exclude old versions without a snapshot team marker', async () => {
       const snapshot = { ...version.snapshot };
@@ -103,6 +111,7 @@ test('real team Council reports remain in owner history but never replace real-a
         evidence: [], engine: 'llm', publicationOutcome: 'succeeded' }).returning();
       const personalVersion = await documents.importSource(f.owner, { type: 'council', id: personalReport.id });
       assert.deepEqual((await current.getDailyReports(f.owner, day)).history.map(item => item.documentId), [personalVersion.id]);
+      assert.deepEqual((await current.getDailyReports(f.stranger, day)).history, []);
     });
     assert.equal(calls, 1, 'All projections are read-only');
   } finally {
