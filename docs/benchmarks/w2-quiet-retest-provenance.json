@@ -1,0 +1,40 @@
+{
+  "sourceCommit": "fe69c365e959366c9ebac1152c27c52aa02ee0c2",
+  "sourceTree": "e07b67d2d4b8067638ae2ec041b8eab7ff04868d",
+  "fullSourceArchive": {
+    "command": "git archive --format=tar HEAD",
+    "sha256": "cd0c4ea3df77c79c0c6c378f583b70ff71a74bca128204ff5468d0d6ebedd548"
+  },
+  "completedAt": "2026-12-03T08:55:24.102Z",
+  "postgresSettings": {
+    "fsync": "off",
+    "synchronous_commit": "off",
+    "max_locks_per_transaction": "512"
+  },
+  "loadBoundary": {
+    "otherPgClientsBefore": 0,
+    "hostCpuPercentBefore": 65,
+    "logicalCpus": 8,
+    "concurrentFullGates": "None, operator-reserved window",
+    "hostIsolation": "Not isolated; one CPU snapshot, no continuous utilization trace",
+    "paidCalls": 0,
+    "accountSimulation": "offline only"
+  },
+  "currentSamplesSha256": {
+    "scripts/fixtures/w2-track4/guard-measurements.json": "5223b4cb64b457167abd0990dbf52c7805dd5554ad71bb5a7c8434df9639703a",
+    "scripts/fixtures/w2-track4/full-guard-measurements.json": "bf5b6506d7ad9938f9de6274664889a3e5f16b3beebe992862b64066094444fd",
+    "scripts/benchmarks/w2-gateway-evidence.json": "3281112e23f8c2528fbe78f485018accf005eba7c32c3a9a6963528e164b8601"
+  },
+  "historicalSamplesAtFe69c36Sha256": {
+    "scripts/fixtures/w2-track4/guard-measurements.json": "c72667f0bc2230bf696bb3d47c507638a69fd137b9bc9d755845218cd3762358",
+    "scripts/fixtures/w2-track4/full-guard-measurements.json": "c37ec7c3f8bccafe99bed191336bf50a66db41506abe723271ddb5c34388dfae",
+    "scripts/benchmarks/w2-gateway-evidence.json": "07ba365c65417d9b032739b45e8fd2071043c0b7d8398065e0d24176b7127a6a"
+  },
+  "historicalRecordedHead": "422ad6962531eb75848e7a388bd40c9e1ca6375d",
+  "historicalGitBlobSha256": {
+    "scripts/fixtures/w2-track4/guard-measurements.json": "c72667f0bc2230bf696bb3d47c507638a69fd137b9bc9d755845218cd3762358",
+    "scripts/fixtures/w2-track4/full-guard-measurements.json": "c37ec7c3f8bccafe99bed191336bf50a66db41506abe723271ddb5c34388dfae",
+    "scripts/benchmarks/w2-gateway-evidence.json": "07ba365c65417d9b032739b45e8fd2071043c0b7d8398065e0d24176b7127a6a"
+  },
+  "hashEncodingNote": "Current sample hashes cover generated UTF-8 LF files. Historical audit hashes cover original checkout bytes; Git blob hashes separately identify canonical historical content."
+}
